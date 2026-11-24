@@ -115,6 +115,75 @@ def check_verifier(repo, task, network):
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
 
+def _check_hex_value(values, key, hex_len, allow_zero=False):
+    value = values.get(key, "")
+    if not re.fullmatch(rf"0x[0-9a-fA-F]{{{hex_len}}}", value):
+        raise ValueError(f"invalid {key}: expected a {hex_len // 2}-byte hex value")
+    if not allow_zero and int(value, 16) == 0:
+        raise ValueError(f"invalid {key}: expected a nonzero {hex_len // 2}-byte hex value")
+    return value
+
+
+def _check_release_directory_common(repo, task, network, required_keys):
+    identifier(task.name, "task identifier")
+    identifier(network, "network identifier")
+    config = task / "config" / network
+    if os.path.lexists(config / "network.env"):
+        raise ValueError("network.env is reserved for the archive snapshot")
+    values = inputs(config / ".env")
+    if "RECORD_STATE_DIFF" in values:
+        raise ValueError("RECORD_STATE_DIFF is injected by the signer tool, not a task input")
+    if not re.fullmatch(r"[0-9a-f]{40}", values.get("BASE_CONTRACTS_COMMIT", "")):
+        raise ValueError("invalid BASE_CONTRACTS_COMMIT")
+    _check_hex_value(values, "RELEASE_DIRECTORY", 40, allow_zero=False)
+    if "SAFE_NONCE" in values:
+        nonce = values["SAFE_NONCE"]
+        if not re.fullmatch(r"0|[1-9][0-9]*", nonce) or int(nonce) >= 1 << 256:
+            raise ValueError("invalid SAFE_NONCE")
+    allowed = set(required_keys) | {"BASE_CONTRACTS_COMMIT", "RELEASE_DIRECTORY", "SAFE_NONCE"}
+    unknown = values.keys() - allowed
+    if unknown:
+        raise ValueError(f"unexpected task inputs: {', '.join(sorted(unknown))}")
+    if not (config / "README.md").is_file():
+        raise ValueError("missing signer README")
+    if not (repo / "config" / f"{network}.env").is_file():
+        raise ValueError("missing global network configuration")
+    return values
+
+
+def check_release_directory_register(repo, task, network):
+    values = _check_release_directory_common(
+        repo, task, network, ("RELEASE_TARGET", "RELEASE_RUNTIME_CODE_HASH", "ACTIVATION_TIME")
+    )
+    _check_hex_value(values, "RELEASE_TARGET", 40, allow_zero=False)
+    _check_hex_value(values, "RELEASE_RUNTIME_CODE_HASH", 64, allow_zero=False)
+    activation = values.get("ACTIVATION_TIME", "")
+    if not re.fullmatch(r"[1-9][0-9]*", activation) or int(activation) >= 1 << 64:
+        raise ValueError("invalid ACTIVATION_TIME")
+    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+
+
+def check_release_directory_disable(repo, task, network):
+    values = _check_release_directory_common(repo, task, network, ("RELEASE_TARGET",))
+    _check_hex_value(values, "RELEASE_TARGET", 40, allow_zero=False)
+    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+
+
+def check_release_directory_transfer_ownership(repo, task, network):
+    values = _check_release_directory_common(repo, task, network, ("EXPECTED_PENDING_OWNER", "NEW_OWNER"))
+    expected_pending = _check_hex_value(values, "EXPECTED_PENDING_OWNER", 40, allow_zero=True)
+    new_owner = _check_hex_value(values, "NEW_OWNER", 40, allow_zero=True)
+    if new_owner.lower() == expected_pending.lower():
+        raise ValueError("NEW_OWNER must differ from EXPECTED_PENDING_OWNER")
+    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+
+
+def check_release_directory_accept_ownership(repo, task, network):
+    values = _check_release_directory_common(repo, task, network, ("EXPECTED_CURRENT_OWNER",))
+    _check_hex_value(values, "EXPECTED_CURRENT_OWNER", 40, allow_zero=False)
+    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+
+
 def archive(repo, task, network, date):
     identifier(task.name, "task identifier")
     identifier(network, "network identifier")
@@ -201,7 +270,15 @@ def archive(repo, task, network, date):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("check-delay", "check-verifier", "archive"):
+    for command in (
+        "check-delay",
+        "check-verifier",
+        "check-release-directory-register",
+        "check-release-directory-disable",
+        "check-release-directory-transfer-ownership",
+        "check-release-directory-accept-ownership",
+        "archive",
+    ):
         target = sub.add_parser(command)
         target.add_argument("--repo", type=Path, required=True)
         target.add_argument("--task", type=Path, required=True)
@@ -219,6 +296,14 @@ def main():
             check_delay(args.repo.resolve(), args.task.resolve(), args.network)
         elif args.command == "check-verifier":
             check_verifier(args.repo.resolve(), args.task.resolve(), args.network)
+        elif args.command == "check-release-directory-register":
+            check_release_directory_register(args.repo.resolve(), args.task.resolve(), args.network)
+        elif args.command == "check-release-directory-disable":
+            check_release_directory_disable(args.repo.resolve(), args.task.resolve(), args.network)
+        elif args.command == "check-release-directory-transfer-ownership":
+            check_release_directory_transfer_ownership(args.repo.resolve(), args.task.resolve(), args.network)
+        elif args.command == "check-release-directory-accept-ownership":
+            check_release_directory_accept_ownership(args.repo.resolve(), args.task.resolve(), args.network)
         else:
             archive(args.repo.resolve(), args.task.resolve(), args.network, args.date)
     except (ValueError, OSError) as error:

@@ -1,0 +1,39 @@
+include $(shell git rev-parse --show-toplevel)/scripts/Standby.mk
+
+SCRIPT_FILE := ../../standby/evm/tasks/$(notdir $(CURDIR))/script/ReleaseDirectoryRegister.s.sol
+ifeq ($(PROJECT_DIR),$(CURDIR))
+SCRIPT_FILE := script/ReleaseDirectoryRegister.s.sol
+endif
+SCRIPT_NAME := $(SCRIPT_FILE):ReleaseDirectoryRegister
+CB_SENDER = $(shell $(MISE_EXEC) cast call $(INCIDENT_MULTISIG) "getOwners()(address[])" --rpc-url $(RPC_URL) | tr -d '[]' | cut -d',' -f1)
+
+UPDATE_ENV = INCIDENT_MULTISIG=$(INCIDENT_MULTISIG) \
+	OPTIMISM_PORTAL=$(OPTIMISM_PORTAL) \
+	L2_RPC_URL=$(L2_RPC_URL) \
+	L2_CHAIN_ID=$(L2_CHAIN_ID) \
+	RELEASE_DIRECTORY=$(RELEASE_DIRECTORY) \
+	RELEASE_TARGET=$(RELEASE_TARGET) \
+	RELEASE_RUNTIME_CODE_HASH=$(RELEASE_RUNTIME_CODE_HASH) \
+	ACTIVATION_TIME=$(ACTIVATION_TIME) \
+	$(if $(strip $(SAFE_NONCE)),SAFE_NONCE=$(SAFE_NONCE))
+
+.PHONY: validate-config build validate gen-validation-cb execute verify
+validate-config:
+	@python3 $(REPO_ROOT)/scripts/standby-task.py check-release-directory-register --repo "$(REPO_ROOT)" --task "$(CURDIR)" --network "$(TASK_NETWORK)"
+
+build: validate-config bootstrap-mise
+	cd $(PROJECT_DIR) && $(MISE_EXEC) forge build $(SCRIPT_FILE)
+
+validate: validate-config bootstrap-mise
+	cd $(PROJECT_DIR) && $(UPDATE_ENV) $(MISE_EXEC) forge script --rpc-url $(RPC_URL) $(SCRIPT_NAME) --sig "check()"
+
+gen-validation-cb: validate-config deps-signer-tool
+	$(call GEN_VALIDATION,$(SCRIPT_NAME),,$(CB_SENDER),base-signer.json,$(UPDATE_ENV))
+	@python3 $(REPO_ROOT)/scripts/standby-task.py skip-origin "$(VALIDATIONS_DIR)/base-signer.json"
+
+execute: validate-config bootstrap-mise
+	export $(UPDATE_ENV); $(call MULTISIG_EXECUTE,$(SIGNATURES))
+
+verify: validate-config bootstrap-mise
+	cd $(PROJECT_DIR) && $(UPDATE_ENV) $(MISE_EXEC) forge script \
+		--rpc-url $(L2_RPC_URL) $(SCRIPT_FILE):VerifyReleaseDirectoryRegister --sig "run()"
