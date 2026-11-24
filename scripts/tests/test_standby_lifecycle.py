@@ -616,10 +616,11 @@ class ReleaseDirectoryStandby(StandbyFixture):
     def test_gen_validation_skips_origin_and_archive_is_lossless(self):
         for op in self.OPERATIONS:
             with self.subTest(op=op):
-                self._setup_op(op)
-                result = self.make("gen-validation-cb", "local", "-n", "CB_SENDER=0x0000000000000000000000000000000000009999")
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("skip-origin", result.stdout)
+                source = ROOT / "standby/evm/tasks" / op
+                self.task = self.repo / "standby/evm/tasks" / op
+                if self.task.exists():
+                    shutil.rmtree(self.task)
+                copy_canonical_task(source, self.task)
                 result = run("git", "add", ".", cwd=self.repo)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 result = run(
@@ -629,6 +630,14 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 run("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.repo)
+                self._setup_op(op)
+                result = self.make(
+                    "gen-validation-cb", "local", "-n",
+                    "CB_SENDER=0x0000000000000000000000000000000000009999",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("standby-task.py skip-origin", result.stdout)
+                self.assertIn("base-signer.json", result.stdout)
                 self.finalize()
                 before = self.snapshot()
                 result = self.make("archive-task", "local", "TASK_DATE=2026-11-24")
@@ -640,7 +649,6 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 )
                 for name, data in before.items():
                     self.assertEqual((archived / name).read_bytes(), data, name)
-
 
 
 if __name__ == "__main__":

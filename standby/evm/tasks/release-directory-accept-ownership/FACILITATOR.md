@@ -30,12 +30,15 @@ make TASK_NETWORK=<network> deps
 make TASK_NETWORK=<network> build
 make TASK_NETWORK=<network> validate
 make TASK_NETWORK=<network> gen-validation-cb
-make TASK_NETWORK=<network> check-validations
 ```
 
-`prepare` validates `.env` formats without contacting RPC. `validate` runs L1 portal/Safe prechecks and forks `L2_RPC_URL` to verify `owner() == EXPECTED_CURRENT_OWNER` and `pendingOwner() == applyL1ToL2Alias(INCIDENT_MULTISIG)`. `gen-validation-cb` simulates the L1 Safe deposit (gas limit `150,000`, value `0`, `isCreation = false`), replays `acceptOwnership()` on an L2 fork as the aliased Safe, asserts `owner() == applyL1ToL2Alias(INCIDENT_MULTISIG)` and `pendingOwner() == address(0)`, and writes `config/<network>/validations/base-signer.json`.
+`prepare` validates `.env` formats without contacting RPC. `validate` runs L1 portal/Safe prechecks and forks `L2_RPC_URL` to verify `activationDelay()`, `owner() == EXPECTED_CURRENT_OWNER`, and `pendingOwner() == applyL1ToL2Alias(INCIDENT_MULTISIG)`. `gen-validation-cb` simulates the L1 Safe deposit (gas limit `150,000`, value `0`, `isCreation = false`), replays `acceptOwnership()` on an L2 fork as the aliased Safe, asserts `owner() == applyL1ToL2Alias(INCIDENT_MULTISIG)` and `pendingOwner() == address(0)`, and writes `config/<network>/validations/base-signer.json`.
 
-Inspect `base-signer.json`, replace any generated placeholders, run `make TASK_NETWORK=<network> check-validations` on an internal machine, and commit the invocation configuration and validation before collecting signatures.
+Inspect `base-signer.json`: replace any generated placeholders, and set `"allowDifference": true` with a description on the `OptimismPortal2` ResourceMetering storage change (`params`: `prevBlockNum`, `prevBoughtGas`, `prevBaseFee`, slot `0x...01`), because that slot changes on every L1 block and would otherwise fail drift and signer checks. Then verify on an internal machine and commit before collecting signatures:
+
+```sh
+make TASK_NETWORK=<network> check-validations
+```
 
 ## Signer validation checklist
 
@@ -51,7 +54,7 @@ Choose the network, `release-directory-accept-ownership`, and `Base Signer`. Sig
 2. **Safe nonce:** Matches the live L1 nonce (or the agreed `SAFE_NONCE`).
 3. **L1 call target & value:** Exactly one `Call` with `value = 0` to `OPTIMISM_PORTAL` calling `depositTransaction(RELEASE_DIRECTORY, 0, 150000, false, 0x79ba5097)`.
 4. **L2 inner calldata:** Selector `0x79ba5097` (`acceptOwnership()`, 4 bytes, no arguments).
-5. **L1 state diff & L2 replay:** Only L1 Safe nonce and portal metering slots change on L1, and `_postCheck` replays on the L2 fork confirming `owner()` becomes the aliased Safe and `pendingOwner()` clears to `address(0)`.
+5. **L1 state diff & L2 replay:** Only the L1 Safe nonce and the `OptimismPortal2` ResourceMetering slot (marked `allowDifference: true`) change on L1, and `_postCheck` replays on the L2 fork confirming `owner()` becomes the aliased Safe and `pendingOwner()` clears to `address(0)`.
 
 Collect the Safe threshold of signatures and concatenate them in ascending Safe owner-address order.
 

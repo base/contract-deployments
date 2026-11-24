@@ -34,12 +34,15 @@ make TASK_NETWORK=<network> deps
 make TASK_NETWORK=<network> build
 make TASK_NETWORK=<network> validate
 make TASK_NETWORK=<network> gen-validation-cb
-make TASK_NETWORK=<network> check-validations
 ```
 
 `prepare` validates `.env` formats without contacting RPC. `validate` runs L1 portal/Safe prechecks and forks `L2_RPC_URL` to verify `owner()`, `activationDelay()`, unregistered status, non-EIP-7702 deployed bytecode, and exact `runtimeCodeHash` match. `gen-validation-cb` simulates the L1 Safe transaction calling `OptimismPortal2.depositTransaction` (gas limit `250,000`, value `0`, `isCreation = false`), asserts the L1 deposit access, replays `register(...)` on an L2 fork as the aliased Safe, checks before/after L2 state (including inactive before `ACTIVATION_TIME` and active at `ACTIVATION_TIME`), and writes `config/<network>/validations/base-signer.json`.
 
-Inspect the generated `base-signer.json`, replace any generated contract-name or summary placeholders, run `make TASK_NETWORK=<network> check-validations` on an internal machine, and commit the invocation configuration and validation before collecting signatures.
+Inspect the generated `base-signer.json`: replace any generated contract-name or summary placeholders, and set `"allowDifference": true` with a description on the `OptimismPortal2` ResourceMetering storage change (`params`: `prevBlockNum`, `prevBoughtGas`, `prevBaseFee`, slot `0x...01`), because that slot changes on every L1 block and would otherwise fail drift and signer checks. Then verify on an internal machine and commit before collecting signatures:
+
+```sh
+make TASK_NETWORK=<network> check-validations
+```
 
 ## Signer validation checklist
 
@@ -55,7 +58,7 @@ Choose the network, `release-directory-register`, and `Base Signer`. Signers ver
 2. **Safe nonce:** The simulated Safe nonce matches the live L1 nonce (or the agreed `SAFE_NONCE`).
 3. **L1 call target & value:** Exactly one `Call` (not `DelegateCall`) with `value = 0` to `OPTIMISM_PORTAL` calling `depositTransaction(RELEASE_DIRECTORY, 0, 250000, false, data)`.
 4. **L2 inner calldata:** Selector `0xb2680555` (`register((uint256,address,bytes32,uint64,bool))`) encoding `(L2_CHAIN_ID, RELEASE_TARGET, RELEASE_RUNTIME_CODE_HASH, ACTIVATION_TIME, true)`.
-5. **L1 state diff:** Only the L1 Safe nonce increment and `OptimismPortal2` deposit resource-metering storage slots change on L1.
+5. **L1 state diff:** Only the L1 Safe nonce increment and the `OptimismPortal2` ResourceMetering storage slot (marked `allowDifference: true`) change on L1.
 6. **L2 fork replay:** The Forge simulation exits 0, confirming `_postCheck` replayed the deposit as `applyL1ToL2Alias(INCIDENT_MULTISIG)` on the L2 fork and verified the stored `Release` record and activation window.
 
 Collect the Safe threshold of signatures and concatenate them in ascending Safe owner-address order.

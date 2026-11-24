@@ -19,6 +19,7 @@ struct Release {
 interface IReleaseDirectory {
     function owner() external view returns (address);
     function pendingOwner() external view returns (address);
+    function activationDelay() external view returns (uint64);
     function isEnabled(address target) external view returns (bool);
     function releaseOf(address target) external view returns (Release memory);
     function disable(address target) external;
@@ -84,6 +85,7 @@ contract ReleaseDirectoryDisable is MultisigScript {
         require(releaseDirectory.code.length != 0, "release directory has no code");
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
+        require(dir.activationDelay() > 0, "invalid release directory");
         require(dir.owner() == aliasedOwner, "directory owner is not aliased incident multisig");
 
         Release memory existing = dir.releaseOf(releaseTarget);
@@ -122,8 +124,9 @@ contract ReleaseDirectoryDisable is MultisigScript {
         Release memory before = dir.releaseOf(releaseTarget);
         address originalPendingOwner = dir.pendingOwner();
 
+        bytes memory l2Data = _l2Calldata();
         vm.prank(aliasedOwner);
-        (bool success,) = releaseDirectory.call{gas: L2_GAS_LIMIT}(_l2Calldata());
+        (bool success,) = releaseDirectory.call{gas: _replayGasLimit(l2Data)}(l2Data);
         require(success, "L2 disable reverted");
 
         Release memory afterRecord = dir.releaseOf(releaseTarget);
@@ -141,6 +144,12 @@ contract ReleaseDirectoryDisable is MultisigScript {
 
     function _l2Calldata() internal view returns (bytes memory) {
         return abi.encodeCall(IReleaseDirectory.disable, (releaseTarget));
+    }
+
+    function _replayGasLimit(bytes memory l2Data) internal pure returns (uint64) {
+        uint64 intrinsic = 21_000 + uint64(l2Data.length) * 16;
+        require(L2_GAS_LIMIT > intrinsic, "L2 gas limit below intrinsic gas");
+        return L2_GAS_LIMIT - intrinsic;
     }
 
     function _depositCalldata() internal view returns (bytes memory) {

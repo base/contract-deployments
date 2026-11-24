@@ -11,6 +11,7 @@ import {Simulation} from "@base-contracts/scripts/universal/Simulation.sol";
 interface IReleaseDirectory {
     function owner() external view returns (address);
     function pendingOwner() external view returns (address);
+    function activationDelay() external view returns (uint64);
     function transferOwnership(address newOwner) external;
 }
 
@@ -75,6 +76,7 @@ contract ReleaseDirectoryTransferOwnership is MultisigScript {
         require(releaseDirectory.code.length != 0, "release directory has no code");
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
+        require(dir.activationDelay() > 0, "invalid release directory");
         require(dir.owner() == aliasedOwner, "directory owner is not aliased incident multisig");
         require(dir.pendingOwner() == expectedPendingOwner, "pending owner mismatch");
         require(newOwner != expectedPendingOwner, "new owner matches expected pending owner");
@@ -111,8 +113,9 @@ contract ReleaseDirectoryTransferOwnership is MultisigScript {
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
 
+        bytes memory l2Data = _l2Calldata();
         vm.prank(aliasedOwner);
-        (bool success,) = releaseDirectory.call{gas: L2_GAS_LIMIT}(_l2Calldata());
+        (bool success,) = releaseDirectory.call{gas: _replayGasLimit(l2Data)}(l2Data);
         require(success, "L2 transferOwnership reverted");
 
         require(dir.owner() == aliasedOwner, "directory owner changed unexpectedly");
@@ -123,6 +126,12 @@ contract ReleaseDirectoryTransferOwnership is MultisigScript {
 
     function _l2Calldata() internal view returns (bytes memory) {
         return abi.encodeCall(IReleaseDirectory.transferOwnership, (newOwner));
+    }
+
+    function _replayGasLimit(bytes memory l2Data) internal pure returns (uint64) {
+        uint64 intrinsic = 21_000 + uint64(l2Data.length) * 16;
+        require(L2_GAS_LIMIT > intrinsic, "L2 gas limit below intrinsic gas");
+        return L2_GAS_LIMIT - intrinsic;
     }
 
     function _depositCalldata() internal view returns (bytes memory) {

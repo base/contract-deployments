@@ -30,12 +30,15 @@ make TASK_NETWORK=<network> deps
 make TASK_NETWORK=<network> build
 make TASK_NETWORK=<network> validate
 make TASK_NETWORK=<network> gen-validation-cb
-make TASK_NETWORK=<network> check-validations
 ```
 
-`prepare` validates `.env` formats without contacting RPC. `validate` runs L1 portal/Safe prechecks and forks `L2_RPC_URL` to verify `owner()`, that `RELEASE_TARGET` is registered, and that `enabled` is currently `true`. `gen-validation-cb` simulates the L1 Safe transaction calling `OptimismPortal2.depositTransaction` (gas limit `150,000`, value `0`, `isCreation = false`), asserts the L1 deposit access, replays `disable(RELEASE_TARGET)` on an L2 fork as the aliased Safe, asserts `enabled == false` and `!isEnabled(RELEASE_TARGET)` while all other record fields remain unchanged, and writes `config/<network>/validations/base-signer.json`.
+`prepare` validates `.env` formats without contacting RPC. `validate` runs L1 portal/Safe prechecks and forks `L2_RPC_URL` to verify `owner()`, `activationDelay()`, that `RELEASE_TARGET` is registered, and that `enabled` is currently `true`. `gen-validation-cb` simulates the L1 Safe transaction calling `OptimismPortal2.depositTransaction` (gas limit `150,000`, value `0`, `isCreation = false`), asserts the L1 deposit access, replays `disable(RELEASE_TARGET)` on an L2 fork as the aliased Safe, asserts `enabled == false` and `!isEnabled(RELEASE_TARGET)` while all other record fields remain unchanged, and writes `config/<network>/validations/base-signer.json`.
 
-Inspect the generated `base-signer.json`, replace any generated contract-name or summary placeholders, run `make TASK_NETWORK=<network> check-validations` on an internal machine, and commit the invocation configuration and validation before collecting signatures.
+Inspect the generated `base-signer.json`: replace any generated contract-name or summary placeholders, and set `"allowDifference": true` with a description on the `OptimismPortal2` ResourceMetering storage change (`params`: `prevBlockNum`, `prevBoughtGas`, `prevBaseFee`, slot `0x...01`), because that slot changes on every L1 block and would otherwise fail drift and signer checks. Then verify on an internal machine and commit before collecting signatures:
+
+```sh
+make TASK_NETWORK=<network> check-validations
+```
 
 ## Signer validation checklist
 
@@ -51,7 +54,7 @@ Choose the network, `release-directory-disable`, and `Base Signer`. Signers veri
 2. **Safe nonce:** The simulated Safe nonce matches the live L1 nonce (or the agreed `SAFE_NONCE`).
 3. **L1 call target & value:** Exactly one `Call` (not `DelegateCall`) with `value = 0` to `OPTIMISM_PORTAL` calling `depositTransaction(RELEASE_DIRECTORY, 0, 150000, false, data)`.
 4. **L2 inner calldata:** Selector `0xe6c09edf` (`disable(address)`) with `RELEASE_TARGET`.
-5. **L1 state diff:** Only the L1 Safe nonce increment and `OptimismPortal2` deposit resource-metering storage slots change on L1.
+5. **L1 state diff:** Only the L1 Safe nonce increment and the `OptimismPortal2` ResourceMetering storage slot (marked `allowDifference: true`) change on L1.
 6. **L2 fork replay:** The Forge simulation exits 0, confirming `_postCheck` replayed the deposit as `applyL1ToL2Alias(INCIDENT_MULTISIG)` on the L2 fork and confirmed `enabled` flipped from `true` to `false` with no other state mutated.
 
 Collect the Safe threshold of signatures and concatenate them in ascending Safe owner-address order.

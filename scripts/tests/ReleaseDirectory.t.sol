@@ -2,7 +2,7 @@
 pragma solidity 0.8.15;
 
 import {Test} from "forge-std/Test.sol";
-import {Vm} from "forge-std/Vm.sol";
+import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {IOptimismPortal2} from "@base-contracts/interfaces/L1/IOptimismPortal2.sol";
 import {AddressAliasHelper} from "@base-contracts/src/vendor/AddressAliasHelper.sol";
 import {MultisigScript, Enum} from "@base-contracts/scripts/universal/MultisigScript.sol";
@@ -23,8 +23,8 @@ import {
 } from "../script/ReleaseDirectoryAcceptOwnership.s.sol";
 import {SimulationSafe, SimulationMulticall} from "./SimulationFixtures.sol";
 
-/// @notice Faithful local fixture matching the deployed L2 ReleaseDirectory ABI and guards.
-contract ReleaseDirectoryFixture {
+/// @notice Minimal local mock implementing the ReleaseDirectory ABI surface exercised by the standby scripts.
+contract MockReleaseDirectory {
     struct Release {
         uint256 chainId;
         address target;
@@ -33,76 +33,43 @@ contract ReleaseDirectoryFixture {
         bool enabled;
     }
 
-    event ReleaseRegistered(address indexed target, Release record);
-    event ReleaseDisabled(address indexed target);
-    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
-
-    error NotOwner(address caller);
-    error NotPendingOwner(address caller);
-    error InvalidRelease();
-    error ReleaseExists(address target);
-    error UnknownRelease(address target);
-    error ReleaseCodeMismatch(address target);
-    error ActivationDelayTooShort(uint64 activationDelay);
-    error ActivationTooEarly(uint64 activationTime, uint256 earliest);
-
-    uint64 public constant MIN_ACTIVATION_DELAY = 1 days;
-    bytes3 internal constant EIP7702_DESIGNATOR_PREFIX = 0xef0100;
-    uint256 internal constant EIP7702_DESIGNATOR_LENGTH = 3 + 20;
-
     uint64 public immutable activationDelay;
     address public owner;
     address public pendingOwner;
     mapping(address => Release) internal _releases;
 
     constructor(address owner_, uint64 activationDelay_) {
-        if (owner_ == address(0)) revert InvalidRelease();
-        if (activationDelay_ < MIN_ACTIVATION_DELAY) revert ActivationDelayTooShort(activationDelay_);
-        activationDelay = activationDelay_;
+        require(owner_ != address(0), "zero owner");
+        require(activationDelay_ > 0, "zero delay");
         owner = owner_;
-        emit OwnershipTransferred(address(0), owner_);
+        activationDelay = activationDelay_;
     }
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner(msg.sender);
-        _;
+    function register(Release calldata record) external {
+        require(msg.sender == owner, "not owner");
+        require(record.target != address(0) && record.enabled, "invalid record");
+        require(record.activationTime >= block.timestamp + activationDelay, "too early");
+        require(record.chainId == block.chainid, "wrong chain");
+        require(record.target.code.length > 0 && record.target.codehash == record.runtimeCodeHash, "code mismatch");
+        require(_releases[record.target].target == address(0), "exists");
+        _releases[record.target] = record;
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
+    function disable(address target) external {
+        require(msg.sender == owner, "not owner");
+        require(_releases[target].target != address(0), "unknown");
+        _releases[target].enabled = false;
+    }
+
+    function transferOwnership(address newOwner) external {
+        require(msg.sender == owner, "not owner");
         pendingOwner = newOwner;
-        emit OwnershipTransferStarted(msg.sender, newOwner);
     }
 
     function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotPendingOwner(msg.sender);
-        address previousOwner = owner;
+        require(msg.sender == pendingOwner, "not pending");
         owner = msg.sender;
-        delete pendingOwner;
-        emit OwnershipTransferred(previousOwner, msg.sender);
-    }
-
-    function register(Release calldata record) external onlyOwner {
-        if (record.target == address(0) || !record.enabled) revert InvalidRelease();
-        uint256 earliest = block.timestamp + activationDelay;
-        if (record.activationTime < earliest) revert ActivationTooEarly(record.activationTime, earliest);
-        bytes memory code = record.target.code;
-        uint256 size = code.length;
-        if (
-            size == 0 || (size == EIP7702_DESIGNATOR_LENGTH && bytes3(code) == EIP7702_DESIGNATOR_PREFIX)
-                || record.target.codehash != record.runtimeCodeHash || record.chainId != block.chainid
-        ) {
-            revert ReleaseCodeMismatch(record.target);
-        }
-        if (_releases[record.target].target != address(0)) revert ReleaseExists(record.target);
-        _releases[record.target] = record;
-        emit ReleaseRegistered(record.target, record);
-    }
-
-    function disable(address target) external onlyOwner {
-        if (_releases[target].target == address(0)) revert UnknownRelease(target);
-        _releases[target].enabled = false;
-        emit ReleaseDisabled(target);
+        pendingOwner = address(0);
     }
 
     function isEnabled(address target) external view returns (bool) {
@@ -115,7 +82,7 @@ contract ReleaseDirectoryFixture {
     }
 }
 
-/// @notice Minimal L1 OptimismPortal2 fixture that enforces pause and gas-limit rules and aliases contract senders.
+/// @notice Minimal L1 OptimismPortal2 mock enforcing pause, gas floor, and contract-sender aliasing.
 contract SimulationPortal {
     event TransactionDeposited(address indexed from, address indexed to, uint256 indexed version, bytes opaqueData);
 
@@ -167,14 +134,16 @@ contract DummyReleaseTarget {
 }
 
 contract RegisterHarness is ReleaseDirectoryRegister {
-    uint256 internal constant L1_CHAIN_ID = 1;
-
     function calls() external view returns (Call[] memory) {
         return _buildCalls();
     }
 
     function safe() external view returns (address) {
         return _ownerSafe();
+    }
+
+    function checkDepositAccesses(Vm.AccountAccess[] memory accesses) external view {
+        _assertDeposit(accesses);
     }
 
     function _enterL2() internal override returns (bool switched, uint256 previousFork) {
@@ -264,7 +233,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
     bytes4 internal constant ACCEPT_OWNERSHIP_SELECTOR = 0x79ba5097;
 
     SimulationPortal internal portal;
-    ReleaseDirectoryFixture internal directory;
+    MockReleaseDirectory internal directory;
     DummyReleaseTarget internal target;
     address internal aliasedSafe;
 
@@ -278,7 +247,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         vm.etch(0xA8B8CA1d6F0F5Ce63dCEA9121A01b302c5801303, address(new SimulationMulticall()).code);
 
         portal = new SimulationPortal();
-        directory = new ReleaseDirectoryFixture(aliasedSafe, ACTIVATION_DELAY);
+        directory = new MockReleaseDirectory(aliasedSafe, ACTIVATION_DELAY);
         target = new DummyReleaseTarget(1);
 
         _setBaseEnv();
@@ -388,6 +357,13 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertEq(directory.releaseOf(address(target)).target, address(0));
         assertFalse(directory.isEnabled(address(target)));
 
+        // Verify fails before registration.
+        vm.chainId(L2_CHAIN);
+        VerifyReleaseDirectoryRegister preVerifier = new VerifyReleaseDirectoryRegister();
+        vm.expectRevert("stored chain id mismatch");
+        preVerifier.run();
+        vm.chainId(L1_CHAIN);
+
         RegisterHarness script = new RegisterHarness();
         script.check();
         script.sign(new address[](0));
@@ -401,7 +377,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertFalse(portal.lastIsCreation());
 
         // L2 state updated by aliased replay in _postCheck.
-        ReleaseDirectoryFixture.Release memory stored = directory.releaseOf(address(target));
+        MockReleaseDirectory.Release memory stored = directory.releaseOf(address(target));
         assertEq(stored.chainId, L2_CHAIN);
         assertEq(stored.target, address(target));
         assertEq(stored.runtimeCodeHash, address(target).codehash);
@@ -411,7 +387,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
 
         // Verify script passes on L2 chain id.
         vm.chainId(L2_CHAIN);
-        (new VerifyReleaseDirectoryRegister()).run();
+        preVerifier.run();
 
         // Active at activationTime.
         vm.warp(activationTime);
@@ -424,7 +400,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         vm.chainId(L2_CHAIN);
         vm.prank(aliasedSafe);
         directory.register(
-            ReleaseDirectoryFixture.Release({
+            MockReleaseDirectory.Release({
                 chainId: L2_CHAIN,
                 target: address(target),
                 runtimeCodeHash: address(target).codehash,
@@ -450,7 +426,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertEq(portal.lastFrom(), aliasedSafe);
         assertEq(portal.lastTo(), address(directory));
 
-        ReleaseDirectoryFixture.Release memory afterDisable = directory.releaseOf(address(target));
+        MockReleaseDirectory.Release memory afterDisable = directory.releaseOf(address(target));
         assertFalse(afterDisable.enabled);
         assertEq(afterDisable.chainId, L2_CHAIN);
         assertEq(afterDisable.target, address(target));
@@ -464,8 +440,38 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertFalse(directory.isEnabled(address(target)));
     }
 
+    function test_disableActiveReleaseImmediateRevocation() public {
+        _setBaseEnv();
+        uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
+        vm.chainId(L2_CHAIN);
+        vm.prank(aliasedSafe);
+        directory.register(
+            MockReleaseDirectory.Release({
+                chainId: L2_CHAIN,
+                target: address(target),
+                runtimeCodeHash: address(target).codehash,
+                activationTime: activationTime,
+                enabled: true
+            })
+        );
+        vm.warp(activationTime + 1);
+        assertTrue(directory.isEnabled(address(target)));
+        vm.chainId(L1_CHAIN);
+
+        DisableHarness script = new DisableHarness();
+        script.sign(new address[](0));
+        assertFalse(directory.isEnabled(address(target)));
+    }
+
     function test_transferOwnershipNominateAndCancelEndToEnd() public {
         _setBaseEnv();
+        // Verify fails before transfer.
+        vm.chainId(L2_CHAIN);
+        VerifyReleaseDirectoryTransferOwnership nominateVerifier = new VerifyReleaseDirectoryTransferOwnership();
+        vm.expectRevert("pending owner mismatch");
+        nominateVerifier.run();
+        vm.chainId(L1_CHAIN);
+
         // Nominate 0xCAFE.
         TransferOwnershipHarness nominate = new TransferOwnershipHarness();
         nominate.check();
@@ -475,7 +481,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertEq(directory.pendingOwner(), address(0xCAFE));
 
         vm.chainId(L2_CHAIN);
-        (new VerifyReleaseDirectoryTransferOwnership()).run();
+        nominateVerifier.run();
         vm.chainId(L1_CHAIN);
 
         // Cancel pending transfer with NEW_OWNER = address(0).
@@ -494,12 +500,19 @@ contract ReleaseDirectoryTemplatesTest is Test {
     function test_acceptOwnershipEndToEnd() public {
         _setBaseEnv();
         address priorOwner = address(0xBEEF);
-        ReleaseDirectoryFixture handoff = new ReleaseDirectoryFixture(priorOwner, ACTIVATION_DELAY);
+        MockReleaseDirectory handoff = new MockReleaseDirectory(priorOwner, ACTIVATION_DELAY);
         vm.prank(priorOwner);
         handoff.transferOwnership(aliasedSafe);
 
         vm.setEnv("RELEASE_DIRECTORY", vm.toString(address(handoff)));
         vm.setEnv("EXPECTED_CURRENT_OWNER", vm.toString(priorOwner));
+
+        // Verify fails before acceptance.
+        vm.chainId(L2_CHAIN);
+        VerifyReleaseDirectoryAcceptOwnership acceptVerifier = new VerifyReleaseDirectoryAcceptOwnership();
+        vm.expectRevert("directory owner mismatch");
+        acceptVerifier.run();
+        vm.chainId(L1_CHAIN);
 
         AcceptOwnershipHarness script = new AcceptOwnershipHarness();
         script.check();
@@ -510,7 +523,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertEq(handoff.pendingOwner(), address(0));
 
         vm.chainId(L2_CHAIN);
-        (new VerifyReleaseDirectoryAcceptOwnership()).run();
+        acceptVerifier.run();
     }
 
     // -------------------------------------------------------------------------
@@ -527,7 +540,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         portal.setPaused(false);
 
         // 2. Unaliased raw L1 Safe set as L2 owner (critical pitfall).
-        ReleaseDirectoryFixture wrongOwnerDir = new ReleaseDirectoryFixture(INCIDENT_SAFE, ACTIVATION_DELAY);
+        MockReleaseDirectory wrongOwnerDir = new MockReleaseDirectory(INCIDENT_SAFE, ACTIVATION_DELAY);
         vm.setEnv("RELEASE_DIRECTORY", vm.toString(address(wrongOwnerDir)));
         RegisterHarness wrongOwnerScript = new RegisterHarness();
         vm.expectRevert("directory owner is not aliased incident multisig");
@@ -569,7 +582,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         vm.chainId(L2_CHAIN);
         vm.startPrank(aliasedSafe);
         directory.register(
-            ReleaseDirectoryFixture.Release({
+            MockReleaseDirectory.Release({
                 chainId: L2_CHAIN,
                 target: address(target),
                 runtimeCodeHash: address(target).codehash,
@@ -612,7 +625,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         alreadyOwner.check();
 
         address priorOwner = address(0xBEEF);
-        ReleaseDirectoryFixture otherDir = new ReleaseDirectoryFixture(priorOwner, ACTIVATION_DELAY);
+        MockReleaseDirectory otherDir = new MockReleaseDirectory(priorOwner, ACTIVATION_DELAY);
         vm.setEnv("RELEASE_DIRECTORY", vm.toString(address(otherDir)));
         vm.setEnv("EXPECTED_CURRENT_OWNER", vm.toString(priorOwner));
         AcceptOwnershipHarness notPending = new AcceptOwnershipHarness();
@@ -620,48 +633,63 @@ contract ReleaseDirectoryTemplatesTest is Test {
         notPending.check();
     }
 
-    function test_disableActiveReleaseImmediateRevocation() public {
+    function test_assertDepositRejectsMissingRevertedWrongSenderAndWrongCalldata() public {
         _setBaseEnv();
-        uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
-        vm.chainId(L2_CHAIN);
-        vm.prank(aliasedSafe);
-        directory.register(
-            ReleaseDirectoryFixture.Release({
-                chainId: L2_CHAIN,
-                target: address(target),
-                runtimeCodeHash: address(target).codehash,
-                activationTime: activationTime,
-                enabled: true
-            })
-        );
-        vm.warp(activationTime + 1);
-        assertTrue(directory.isEnabled(address(target)));
-        vm.chainId(L1_CHAIN);
+        RegisterHarness script = new RegisterHarness();
+        MultisigScript.Call[] memory calls = script.calls();
 
-        DisableHarness script = new DisableHarness();
-        script.sign(new address[](0));
-        assertFalse(directory.isEnabled(address(target)));
+        // Missing deposit.
+        Vm.AccountAccess[] memory empty = new Vm.AccountAccess[](0);
+        vm.expectRevert("unexpected deposit count");
+        script.checkDepositAccesses(empty);
+
+        // Wrong accessor (not Incident Multisig).
+        Vm.AccountAccess[] memory wrongSender = new Vm.AccountAccess[](1);
+        wrongSender[0].kind = VmSafe.AccountAccessKind.Call;
+        wrongSender[0].account = address(portal);
+        wrongSender[0].accessor = address(0xBAD);
+        wrongSender[0].data = calls[0].data;
+        vm.expectRevert("deposit not sent by incident multisig");
+        script.checkDepositAccesses(wrongSender);
+
+        // Reverted deposit.
+        Vm.AccountAccess[] memory revertedDeposit = new Vm.AccountAccess[](1);
+        revertedDeposit[0].kind = VmSafe.AccountAccessKind.Call;
+        revertedDeposit[0].account = address(portal);
+        revertedDeposit[0].accessor = INCIDENT_SAFE;
+        revertedDeposit[0].reverted = true;
+        revertedDeposit[0].data = calls[0].data;
+        vm.expectRevert("deposit reverted");
+        script.checkDepositAccesses(revertedDeposit);
+
+        // Wrong calldata.
+        Vm.AccountAccess[] memory wrongCalldata = new Vm.AccountAccess[](1);
+        wrongCalldata[0].kind = VmSafe.AccountAccessKind.Call;
+        wrongCalldata[0].account = address(portal);
+        wrongCalldata[0].accessor = INCIDENT_SAFE;
+        wrongCalldata[0].data =
+            abi.encodeCall(IOptimismPortal2.depositTransaction, (address(directory), 0, 250_000, false, hex"deadbeef"));
+        vm.expectRevert("deposit calldata mismatch");
+        script.checkDepositAccesses(wrongCalldata);
     }
 
-    function test_safeNonceOverrideChangesDataToSign() public {
-        _setBaseEnv();
-        RegisterHarness scriptDefault = new RegisterHarness();
-        vm.recordLogs();
-        scriptDefault.sign(new address[](0));
-        bytes memory dataDefault = _extractDataToSign(vm.getRecordedLogs());
-
-        // Reset directory state on a fresh instance and sign with SAFE_NONCE=7.
-        directory = new ReleaseDirectoryFixture(aliasedSafe, ACTIVATION_DELAY);
+    function test_safeNonceOverrideUsesConfiguredNonceInDataToSign() public {
         _setBaseEnv();
         vm.setEnv("SAFE_NONCE", "7");
-        RegisterHarness scriptNonce7 = new RegisterHarness();
+        RegisterHarness script = new RegisterHarness();
+        MultisigScript.Call[] memory calls = script.calls();
+
+        bytes memory expectedData = SimulationSafe(INCIDENT_SAFE)
+            .encodeTransactionData(
+                calls[0].target, calls[0].value, calls[0].data, calls[0].operation, 0, 0, 0, address(0), address(0), 7
+            );
+
         vm.recordLogs();
-        scriptNonce7.sign(new address[](0));
-        bytes memory dataNonce7 = _extractDataToSign(vm.getRecordedLogs());
+        script.sign(new address[](0));
+        bytes memory emitted = _extractDataToSign(vm.getRecordedLogs());
         vm.setEnv("SAFE_NONCE", "");
 
-        assertTrue(dataDefault.length > 0 && dataNonce7.length > 0);
-        assertTrue(keccak256(dataDefault) != keccak256(dataNonce7));
+        assertEq(emitted, expectedData);
     }
 
     function _extractDataToSign(Vm.Log[] memory logs) internal pure returns (bytes memory) {

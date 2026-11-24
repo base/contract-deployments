@@ -11,6 +11,7 @@ import {Simulation} from "@base-contracts/scripts/universal/Simulation.sol";
 interface IReleaseDirectory {
     function owner() external view returns (address);
     function pendingOwner() external view returns (address);
+    function activationDelay() external view returns (uint64);
     function acceptOwnership() external;
 }
 
@@ -74,6 +75,7 @@ contract ReleaseDirectoryAcceptOwnership is MultisigScript {
         require(releaseDirectory.code.length != 0, "release directory has no code");
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
+        require(dir.activationDelay() > 0, "invalid release directory");
         address currentOwner = dir.owner();
         require(currentOwner != aliasedOwner, "aliased incident multisig is already owner");
         require(currentOwner == expectedCurrentOwner, "directory owner mismatch");
@@ -109,8 +111,9 @@ contract ReleaseDirectoryAcceptOwnership is MultisigScript {
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
 
+        bytes memory l2Data = _l2Calldata();
         vm.prank(aliasedOwner);
-        (bool success,) = releaseDirectory.call{gas: L2_GAS_LIMIT}(_l2Calldata());
+        (bool success,) = releaseDirectory.call{gas: _replayGasLimit(l2Data)}(l2Data);
         require(success, "L2 acceptOwnership reverted");
 
         require(dir.owner() == aliasedOwner, "directory owner not updated");
@@ -121,6 +124,12 @@ contract ReleaseDirectoryAcceptOwnership is MultisigScript {
 
     function _l2Calldata() internal pure returns (bytes memory) {
         return abi.encodeCall(IReleaseDirectory.acceptOwnership, ());
+    }
+
+    function _replayGasLimit(bytes memory l2Data) internal pure returns (uint64) {
+        uint64 intrinsic = 21_000 + uint64(l2Data.length) * 16;
+        require(L2_GAS_LIMIT > intrinsic, "L2 gas limit below intrinsic gas");
+        return L2_GAS_LIMIT - intrinsic;
     }
 
     function _depositCalldata() internal view returns (bytes memory) {

@@ -94,10 +94,12 @@ contract ReleaseDirectoryRegister is MultisigScript {
         require(releaseDirectory.code.length != 0, "release directory has no code");
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
+        uint64 delay = dir.activationDelay();
+        require(delay > 0, "invalid release directory");
         require(dir.owner() == aliasedOwner, "directory owner is not aliased incident multisig");
         require(dir.releaseOf(releaseTarget).target == address(0), "release already registered");
 
-        uint256 earliest = block.timestamp + dir.activationDelay();
+        uint256 earliest = block.timestamp + delay;
         require(activationTime >= earliest, "activation time earlier than activation delay");
 
         bytes memory code = releaseTarget.code;
@@ -140,8 +142,9 @@ contract ReleaseDirectoryRegister is MultisigScript {
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
         address originalPendingOwner = dir.pendingOwner();
 
+        bytes memory l2Data = _l2Calldata();
         vm.prank(aliasedOwner);
-        (bool success,) = releaseDirectory.call{gas: L2_GAS_LIMIT}(_l2Calldata());
+        (bool success,) = releaseDirectory.call{gas: _replayGasLimit(l2Data)}(l2Data);
         require(success, "L2 register reverted");
 
         Release memory stored = dir.releaseOf(releaseTarget);
@@ -171,6 +174,12 @@ contract ReleaseDirectoryRegister is MultisigScript {
             enabled: true
         });
         return abi.encodeCall(IReleaseDirectory.register, (record));
+    }
+
+    function _replayGasLimit(bytes memory l2Data) internal pure returns (uint64) {
+        uint64 intrinsic = 21_000 + uint64(l2Data.length) * 16;
+        require(L2_GAS_LIMIT > intrinsic, "L2 gas limit below intrinsic gas");
+        return L2_GAS_LIMIT - intrinsic;
     }
 
     function _depositCalldata() internal view returns (bytes memory) {
