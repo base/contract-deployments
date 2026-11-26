@@ -727,6 +727,7 @@ class ReleaseDirectoryStandby(StandbyFixture):
                         real_contracts / "interfaces/universal/ICBMulticall.sol",
                         contracts_dir / "interfaces/universal/ICBMulticall.sol",
                     )
+                    shutil.copy2(ROOT / "active/evm/foundry.toml", project / "foundry.toml")
                     result = self.make(
                         "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
                         f"PROJECT_DIR={project}",
@@ -736,6 +737,7 @@ class ReleaseDirectoryStandby(StandbyFixture):
                     if (real_contracts / ".git").exists():
                         dirty_project = self.repo / f"dirty-{op}"
                         shutil.copytree(real_contracts, dirty_project / "lib/contracts")
+                        shutil.copy2(ROOT / "active/evm/foundry.toml", dirty_project / "foundry.toml")
                         (dirty_project / "lib/contracts/untracked.sol").write_text("// dirty\n")
                         result = self.make(
                             "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
@@ -743,6 +745,174 @@ class ReleaseDirectoryStandby(StandbyFixture):
                         )
                         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertIn("dirty base/contracts checkout", result.stderr)
+
+    def test_sign_task_and_generated_signer_cmd_guard_stale_deps(self):
+        overrides = self.repo / "offline-sign.mk"
+        overrides.write_text(
+            ".PHONY: bootstrap-mise checkout-signer-tool deps-signer-tool\n"
+            "bootstrap-mise checkout-signer-tool deps-signer-tool: ; @true\n"
+        )
+        signer_dir = self.repo / "signer-tool"
+        signer_dir.mkdir(exist_ok=True)
+        marker = self.repo / "signer-launched"
+        stub = self.repo / "stub-mise.sh"
+        stub.write_text(f'#!/bin/sh\ncase "$1" in npm|forge) printf "%s\\n" "$*" > {marker} ;; esac\n')
+        stub.chmod(0o755)
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                self._setup_op(op)
+                if marker.exists():
+                    marker.unlink()
+                stale_project = self.repo / f"stale-sign-{op}"
+                (stale_project / "lib/contracts").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "active/evm/foundry.toml", stale_project / "foundry.toml")
+                # 1. Task-local sign-task refuses stale/missing shared lib/contracts before launching UI.
+                result = self.make(
+                    "sign-task", "local", "-f", "Makefile", "-f", str(overrides),
+                    f"PROJECT_DIR={stale_project}", f"MISE_EXEC=sh {stub}",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(marker.exists(), "sign-task launched UI despite stale lib/contracts")
+                # 2. Generated signer command in gen-validation-cb uses the checked Forge wrapper.
+                dry = self.make(
+                    "gen-validation-cb", "local", "-n",
+                    "CB_SENDER=0x0000000000000000000000000000000000009999",
+                )
+                self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+                self.assertIn("python3 ../../scripts/standby-task.py run-release-directory-forge --", dry.stdout)
+                # 3. Replaying the generated signer command from active/evm (root/running signer UI path)
+                # splits on whitespace just like task-signing-tool and fails on stale/missing lib/contracts.
+                forge_cmd_tokens = [
+                    "python3", "../../scripts/standby-task.py", "run-release-directory-forge", "--",
+                    "sh", str(stub), "forge", "script", "--rpc-url", "http://127.0.0.1:1",
+                    f"../../standby/evm/tasks/{op}/script/Dummy.s.sol:Dummy", "--sig", "sign(address[])", "[]",
+                ]
+                # Create a repo-relative project mirror at <repo>/active/evm with stale lib/contracts.
+                active_evm = self.repo / "active/evm"
+                if (active_evm / "lib").exists():
+                    shutil.rmtree(active_evm / "lib")
+                (active_evm / "lib/contracts").mkdir(parents=True, exist_ok=True)
+                replay = run(*forge_cmd_tokens, cwd=active_evm, env=self.env)
+                self.assertNotEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+                self.assertFalse(marker.exists(), "checked signer replay invoked forge despite stale lib/contracts")
+
+    def test_remapping_and_config_overrides_are_refused(self):
+        real_contracts = ROOT / "active/evm/lib/contracts"
+        if not (real_contracts / "interfaces/L1/IOptimismPortal2.sol").is_file():
+            self.skipTest("requires installed active/evm/lib/contracts")
+        overrides = self.repo / "offline-remap.mk"
+        overrides.write_text("bootstrap-mise: ; @true\n")
+        # Build a clean project mirror pointing at the real reviewed libs (contracts + forge-std + solady).
+        project = self.repo / "active/evm"
+        if (project / "lib").exists():
+            shutil.rmtree(project / "lib")
+        (project / "lib").mkdir(parents=True, exist_ok=True)
+        for dep in ("contracts", "forge-std", "solady", "lib-keccak"):
+            src = ROOT / "active/evm/lib" / dep
+            if src.exists():
+                os.symlink(src, project / "lib" / dep)
+        shutil.copy2(ROOT / "active/evm/foundry.toml", project / "foundry.toml")
+        # Shadow directory with a redirected AddressAliasHelper.sol.
+        shadow = self.repo / "shadow-contracts/src/vendor"
+        shadow.mkdir(parents=True)
+        forge_bin = run("mise", "-C", str(ROOT), "which", "forge", cwd=ROOT, env=self.env).stdout.strip()
+        (shadow / "AddressAliasHelper.sol").write_text("// redirected\n")
+        op = "release-directory-register"
+        self._setup_op(op)
+        # 1. FOUNDRY_REMAPPINGS env override is refused before Forge compiles.
+        bad_env = dict(self.env)
+        bad_env["FOUNDRY_REMAPPINGS"] = f"@base-contracts/src/vendor/={shadow}/"
+        result = run(
+            "make", "TASK_NETWORK=local", "build", "-f", "Makefile", "-f", str(overrides),
+            f"PROJECT_DIR={project}", cwd=self.task, env=bad_env,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FOUNDRY_REMAPPINGS", result.stderr)
+        # 2. Local remappings.txt in project is refused.
+        remappings_txt = project / "remappings.txt"
+        remappings_txt.write_text(f"@base-contracts/src/vendor/={shadow}/\n")
+        try:
+            result = self.make("build", "local", "-f", "Makefile", "-f", str(overrides), f"PROJECT_DIR={project}")
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("remappings.txt", result.stderr)
+        finally:
+            remappings_txt.unlink()
+        # 3. Redirected @base-contracts/ in foundry.toml is refused.
+        orig_toml = (project / "foundry.toml").read_text()
+        (project / "foundry.toml").write_text(orig_toml.replace("lib/contracts/", f"{shadow.parent.parent}/"))
+        try:
+            result = self.make("build", "local", "-f", "Makefile", "-f", str(overrides), f"PROJECT_DIR={project}")
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("remapping", result.stderr.lower())
+        finally:
+            (project / "foundry.toml").write_text(orig_toml)
+        # 4. Direct CLI --remappings override to run-release-directory-forge is refused.
+        cli_bad = run(
+            "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+            forge_bin, "build",
+            "--remappings", f"@base-contracts/src/vendor/={shadow}/",
+            str(self.task / "script/ReleaseDirectoryRegister.s.sol"),
+            cwd=project, env=self.env,
+        )
+        self.assertNotEqual(cli_bad.returncode, 0, cli_bad.stdout + cli_bad.stderr)
+        self.assertIn("--remappings", cli_bad.stderr)
+        # 4a. Other non-allowlisted flags (--remappings-env, --hardhat, -C) and launcher prefixes are refused.
+        for bad_args, expected_err in (
+            ([forge_bin, "build", "--remappings-env", "CUSTOM_REMAPS", str(self.task / "script/ReleaseDirectoryRegister.s.sol")], "--remappings-env"),
+            ([forge_bin, "build", "--hardhat", str(self.task / "script/ReleaseDirectoryRegister.s.sol")], "--hardhat"),
+            ([forge_bin, "build", "-C", str(shadow), str(self.task / "script/ReleaseDirectoryRegister.s.sol")], "-C"),
+            (["mise", "exec", "foundry@other", "--", "forge", "build", str(self.task / "script/ReleaseDirectoryRegister.s.sol")], "launcher prefix"),
+        ):
+            bad_cli = run(
+                "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                *bad_args, cwd=project, env=self.env,
+            )
+            self.assertNotEqual(bad_cli.returncode, 0, bad_cli.stdout + bad_cli.stderr)
+            self.assertIn(expected_err, bad_cli.stderr)
+        # 4b. FOUNDRY_CONFIG env override is refused.
+        cfg_env = dict(self.env)
+        cfg_env["FOUNDRY_CONFIG"] = str(self.repo / "other-foundry.toml")
+        cfg_bad = run(
+            "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+            forge_bin, "build",
+            str(self.task / "script/ReleaseDirectoryRegister.s.sol"),
+            cwd=project, env=cfg_env,
+        )
+        self.assertNotEqual(cfg_bad.returncode, 0, cfg_bad.stdout + cfg_bad.stderr)
+        self.assertIn("FOUNDRY_CONFIG", cfg_bad.stderr)
+        # 4c. Rogue auto-detected remapping from another lib/ directory is refused by forge remappings check.
+        rogue_lib = project / "lib/scripts"
+        (rogue_lib / "src").mkdir(parents=True)
+        (rogue_lib / "src/Shadow.sol").write_text("// shadow\n")
+        try:
+            rogue_bad = run(
+                "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                forge_bin, "build",
+                str(self.task / "script/ReleaseDirectoryRegister.s.sol"),
+                cwd=project, env=self.env,
+            )
+            self.assertNotEqual(rogue_bad.returncode, 0, rogue_bad.stdout + rogue_bad.stderr)
+            self.assertIn("forge remappings", rogue_bad.stderr)
+        finally:
+            shutil.rmtree(rogue_lib)
+        # 5. Clean canonical config passes run-release-directory-forge build.
+        clean = run(
+            "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+            forge_bin, "build",
+            str(self.task / "script/ReleaseDirectoryRegister.s.sol"),
+            cwd=project, env=self.env,
+        )
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        # 6. Python 3.9/3.10 fallback foundry.toml parser (when tomllib is unavailable) parses canonical config and rejects edits.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("standby_task_mod", self.repo / "scripts/standby-task.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        parsed = mod._parse_foundry_default_profile_fallback(orig_toml, project / "foundry.toml")
+        self.assertEqual(parsed["libs"], ["lib"])
+        self.assertIn("@base-contracts/=lib/contracts/", parsed["remappings"])
+        bad_toml = orig_toml.replace("libs = ['lib']", "libs = ['other']")
+        self.assertEqual(mod._parse_foundry_default_profile_fallback(bad_toml, project / "foundry.toml")["libs"], ["other"])
 
     def test_prepare_rejects_invalid_inputs_and_record_state_diff(self):
         bad_cases = [

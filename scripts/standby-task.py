@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import ast
 
 IDENTIFIER = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
 INVOCATION_DIRS = {"config", "records", "signatures"}
@@ -144,6 +145,46 @@ RELEASE_DIRECTORY_CONTRACT_DIGESTS = {
     "src/libraries/bridge/Types.sol": "4eb797c1d00d7422809ff0c1805c9fa8a4482090e58fa7d877880fe3117614e2",
     "src/vendor/AddressAliasHelper.sol": "5e50ac377582ca57313e14676ddb32665726e7f331f6e908158c728655798e2e",
 }
+RELEASE_DIRECTORY_CANONICAL_REMAPPINGS = {
+    "@base-contracts/": "lib/contracts/",
+    "interfaces/": "lib/contracts/interfaces/",
+    "src/": "lib/contracts/src/",
+    "forge-std/": "lib/forge-std/src/",
+}
+RELEASE_DIRECTORY_OPTIONAL_CANONICAL_REMAPPINGS = {
+    "contracts/": "lib/contracts/src/",
+    "solady/": "lib/solady/src/",
+}
+RELEASE_DIRECTORY_WATCHED_PREFIXES = (
+    "@base-contracts/",
+    "interfaces/",
+    "src/",
+    "forge-std/",
+    "contracts/",
+    "solady/",
+    "lib/",
+    "scripts/",
+    "standby/",
+)
+RELEASE_DIRECTORY_SAFE_FOUNDRY_ENV = {
+    "FOUNDRY_BROADCAST",
+    "FOUNDRY_ETH_RPC_URL",
+    "FOUNDRY_CHAIN",
+    "FOUNDRY_VERBOSITY",
+    "FOUNDRY_DISABLE_NIGHTLY_WARNING",
+}
+RELEASE_DIRECTORY_ALLOWED_VALUE_FLAGS = {
+    "--rpc-url",
+    "--sig",
+    "--sender",
+    "--hd-paths",
+    "--fork-block-number",
+}
+RELEASE_DIRECTORY_ALLOWED_BOOL_FLAGS = {
+    "--ledger",
+    "--broadcast",
+    "--json",
+}
 
 
 def _check_hex_value(values, key, hex_len, allow_zero=False):
@@ -212,12 +253,145 @@ def check_release_directory_disable(repo, task, network, contracts_commit=None):
 
 
 
+def _validate_release_directory_remappings(entries, source_label):
+    seen = {}
+    all_canonical = {
+        **RELEASE_DIRECTORY_CANONICAL_REMAPPINGS,
+        **RELEASE_DIRECTORY_OPTIONAL_CANONICAL_REMAPPINGS,
+    }
+    for raw in entries:
+        entry = raw.strip()
+        if not entry:
+            continue
+        if "=" not in entry:
+            raise ValueError(f"invalid remapping in {source_label}: {entry}")
+        lhs, target = entry.split("=", 1)
+        if ":" in lhs:
+            context, prefix = lhs.split(":", 1)
+        else:
+            context, prefix = "", lhs
+        if not prefix:
+            raise ValueError(f"empty remapping prefix not allowed in {source_label}: {entry}")
+        overlaps = any(prefix.startswith(w) or w.startswith(prefix) for w in RELEASE_DIRECTORY_WATCHED_PREFIXES)
+        if not overlaps:
+            continue
+        if context:
+            raise ValueError(f"context-scoped remapping not allowed in {source_label}: {entry}")
+        expected = all_canonical.get(prefix)
+        if expected is None or target != expected:
+            raise ValueError(f"non-canonical remapping in {source_label}: {entry}")
+        seen[prefix] = target
+    for prefix, expected in RELEASE_DIRECTORY_CANONICAL_REMAPPINGS.items():
+        if seen.get(prefix) != expected:
+            raise ValueError(f"missing canonical remapping {prefix}={expected} in {source_label}")
+
+
+def _check_release_directory_foundry_env_and_config(project):
+    for key in sorted(os.environ):
+        if key.startswith("DAPP_") or (
+            key.startswith("FOUNDRY_") and key not in RELEASE_DIRECTORY_SAFE_FOUNDRY_ENV
+        ):
+            raise ValueError(f"unsupported Foundry environment override for release-directory operation: {key}")
+    current = project.resolve()
+    for directory in (current, *current.parents):
+        remappings_file = directory / "remappings.txt"
+        if os.path.lexists(remappings_file):
+            raise ValueError(f"unexpected remappings.txt not allowed for release-directory operation: {remappings_file}")
+        if (directory / ".git").exists():
+            break
+    config_path = project / "foundry.toml"
+    if config_path.is_symlink() or not config_path.is_file():
+        raise ValueError(f"missing canonical foundry.toml at {config_path}")
+    profile = _parse_foundry_default_profile(config_path)
+    libs = profile.get("libs", ["lib"])
+    if libs != ["lib"]:
+        raise ValueError(f"non-canonical libs in {config_path}: {libs}")
+    for key in ("include_paths", "allow_paths"):
+        if profile.get(key, []):
+            raise ValueError(f"non-canonical {key} in {config_path}: {profile[key]}")
+    remappings = profile.get("remappings")
+    if not isinstance(remappings, list) or not all(isinstance(item, str) for item in remappings):
+        raise ValueError(f"missing remappings list in {config_path}")
+    _validate_release_directory_remappings(remappings, str(config_path))
+
+
+def _strip_toml_comment(line):
+    active_delim = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if active_delim == '"' and ch == "\\":
+            escaped = True
+            continue
+        if active_delim:
+            if ch == active_delim:
+                active_delim = None
+            continue
+        if ch in ("'", '"'):
+            active_delim = ch
+        elif ch == "#":
+            return line[:idx]
+    return line
+
+
+def _parse_foundry_default_profile_fallback(text, config_path):
+    section = None
+    body_lines = []
+    for raw in text.splitlines():
+        stripped = _strip_toml_comment(raw).strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip()
+            continue
+        if section == "profile.default":
+            body_lines.append(stripped)
+    if not body_lines:
+        raise ValueError(f"invalid [profile.default] in {config_path}")
+    body = "\n".join(body_lines)
+    profile = {}
+    for key in ("libs", "remappings", "include_paths", "allow_paths"):
+        match = re.search(rf"(?m)^{key}\s*=\s*(\[[^\]]*\])", body)
+        if not match:
+            continue
+        try:
+            value = ast.literal_eval(match.group(1))
+        except (SyntaxError, ValueError):
+            raise ValueError(f"invalid {key} in {config_path}") from None
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ValueError(f"invalid {key} in {config_path}")
+        profile[key] = value
+    return profile
+
+
+def _parse_foundry_default_profile(config_path):
+    text = config_path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        return _parse_foundry_default_profile_fallback(text, config_path)
+    try:
+        config = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"invalid foundry.toml at {config_path}: {error}") from None
+    profiles = config.get("profile")
+    if not isinstance(profiles, dict):
+        raise ValueError(f"invalid [profile.default] in {config_path}")
+    profile = profiles.get("default")
+    if not isinstance(profile, dict):
+        raise ValueError(f"invalid [profile.default] in {config_path}")
+    return profile
+
+
 def check_release_directory_deps(project):
     contracts_dir = project / "lib" / "contracts"
     if not contracts_dir.is_dir():
         raise ValueError(
             f"missing base/contracts checkout at {contracts_dir}; run make TASK_NETWORK=<network> deps"
         )
+    contracts_root = contracts_dir.resolve()
     if (contracts_dir / ".git").exists():
         try:
             head = git(contracts_dir, "rev-parse", "HEAD").decode().strip()
@@ -235,7 +409,7 @@ def check_release_directory_deps(project):
             )
     for rel, expected_digest in RELEASE_DIRECTORY_CONTRACT_DIGESTS.items():
         path = contracts_dir / rel
-        if not path.is_file():
+        if not path.is_file() or not path.resolve().is_relative_to(contracts_root):
             raise ValueError(
                 f"incomplete base/contracts checkout at {contracts_dir}: missing {rel}; "
                 "run make TASK_NETWORK=<network> deps"
@@ -246,7 +420,62 @@ def check_release_directory_deps(project):
                 f"base/contracts file {rel} does not match reviewed pin {RELEASE_DIRECTORY_CONTRACTS_COMMIT}; "
                 "run make TASK_NETWORK=<network> deps"
             )
+    _check_release_directory_foundry_env_and_config(project)
 
+
+def run_release_directory_forge(command, project):
+    tokens = list(command)
+    if tokens and tokens[0] == "--":
+        tokens = tokens[1:]
+    if not tokens:
+        raise ValueError("missing forge command")
+    check_release_directory_deps(project)
+    forge_idx = next((idx for idx, token in enumerate(tokens) if Path(token).name == "forge"), None)
+    if forge_idx is None or forge_idx + 1 >= len(tokens):
+        raise ValueError("release-directory forge wrapper requires a forge build or forge script command")
+    prefix = tokens[:forge_idx]
+    if prefix and not (len(prefix) == 3 and Path(prefix[0]).name == "mise" and prefix[1] == "exec" and prefix[2] == "--"):
+        raise ValueError(f"unsupported launcher prefix for release-directory forge: {' '.join(prefix)}")
+    subcommand = tokens[forge_idx + 1]
+    if subcommand not in ("build", "script"):
+        raise ValueError(f"unsupported forge subcommand for release-directory operation: {subcommand}")
+    idx = forge_idx + 2
+    while idx < len(tokens):
+        token = tokens[idx]
+        if token.startswith("-"):
+            if token in RELEASE_DIRECTORY_ALLOWED_BOOL_FLAGS or re.fullmatch(r"-v{1,5}", token):
+                idx += 1
+            elif token in RELEASE_DIRECTORY_ALLOWED_VALUE_FLAGS:
+                if idx + 1 >= len(tokens):
+                    raise ValueError(f"missing value for forge flag: {token}")
+                idx += 2
+            elif "=" in token and token.split("=", 1)[0] in RELEASE_DIRECTORY_ALLOWED_VALUE_FLAGS:
+                idx += 1
+            else:
+                raise ValueError(f"unsupported forge flag for release-directory operation: {token}")
+        else:
+            idx += 1
+    cfg_cmd = [*tokens[:forge_idx + 1], "config", "--json"]
+    cfg_proc = subprocess.run(cfg_cmd, cwd=project, capture_output=True, text=True)
+    if cfg_proc.returncode != 0:
+        detail = (cfg_proc.stderr or cfg_proc.stdout).strip()
+        raise ValueError(f"failed to inspect forge config: {detail}")
+    try:
+        effective_cfg = json.loads(cfg_proc.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"invalid forge config output: {error}") from None
+    if effective_cfg.get("libs") != ["lib"]:
+        raise ValueError(f"non-canonical effective forge libs: {effective_cfg.get('libs')}")
+    for key in ("include_paths", "allow_paths"):
+        if effective_cfg.get(key):
+            raise ValueError(f"non-canonical effective forge {key}: {effective_cfg.get(key)}")
+    remappings_cmd = [*tokens[:forge_idx + 1], "remappings"]
+    proc = subprocess.run(remappings_cmd, cwd=project, capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise ValueError(f"failed to inspect forge remappings: {detail}")
+    _validate_release_directory_remappings(proc.stdout.splitlines(), "forge remappings")
+    return subprocess.call(tokens, cwd=project)
 
 def archive(repo, task, network, date):
     identifier(task.name, "task identifier")
@@ -351,6 +580,9 @@ def main():
             target.add_argument("--date", required=True)
     sub.add_parser("skip-origin").add_argument("validation", type=Path)
     sub.add_parser("check-release-directory-deps").add_argument("--project", type=Path, required=True)
+    forge_runner = sub.add_parser("run-release-directory-forge")
+    forge_runner.add_argument("--project", type=Path)
+    forge_runner.add_argument("forge_cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
         if args.command == "skip-origin":
@@ -371,6 +603,9 @@ def main():
             )
         elif args.command == "check-release-directory-deps":
             check_release_directory_deps(args.project.resolve())
+        elif args.command == "run-release-directory-forge":
+            project = args.project.resolve() if args.project else Path.cwd().resolve()
+            return run_release_directory_forge(args.forge_cmd, project)
         else:
             archive(args.repo.resolve(), args.task.resolve(), args.network, args.date)
     except (ValueError, OSError) as error:

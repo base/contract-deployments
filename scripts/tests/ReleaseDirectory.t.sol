@@ -53,6 +53,14 @@ contract MockReleaseDirectory {
         _releases[target].enabled = false;
     }
 
+    function setOwner(address owner_) external {
+        owner = owner_;
+    }
+
+    function setPendingOwner(address pendingOwner_) external {
+        pendingOwner = pendingOwner_;
+    }
+
     function isEnabled(address target) external view returns (bool) {
         Release storage r = _releases[target];
         return r.enabled && r.activationTime <= block.timestamp;
@@ -440,6 +448,84 @@ contract ReleaseDirectoryTemplatesTest is Test {
         DisableHarness alreadyDisabled = new DisableHarness();
         vm.expectRevert("release already disabled");
         alreadyDisabled.check();
+    }
+
+    function test_registerAndDisableRefuseWrongOwnerAndPendingOwnerInSignAndVerify() public {
+        _setBaseEnv();
+        uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
+        // 1. Register: wrong owner (raw unaliased Safe) refused in check(), sign(), and Verify.
+        directory.setOwner(INCIDENT_SAFE);
+        RegisterHarness regWrongOwner = new RegisterHarness();
+        vm.expectRevert("directory owner is not aliased incident multisig");
+        regWrongOwner.check();
+        vm.expectRevert("directory owner is not aliased incident multisig");
+        regWrongOwner.sign(new address[](0));
+        vm.chainId(L2_CHAIN);
+        VerifyReleaseDirectoryRegister verifyRegWrongOwner = new VerifyReleaseDirectoryRegister();
+        vm.expectRevert("directory owner mismatch");
+        verifyRegWrongOwner.run();
+        vm.chainId(L1_CHAIN);
+
+        // 2. Register: aliased owner with non-zero pendingOwner refused in check(), sign(), and Verify.
+        directory.setOwner(aliasedSafe);
+        directory.setPendingOwner(address(0xBEEF));
+        RegisterHarness regPending = new RegisterHarness();
+        vm.expectRevert("directory has pending owner");
+        regPending.check();
+        vm.expectRevert("directory has pending owner");
+        regPending.sign(new address[](0));
+        // Even if already registered on L2, Verify rejects non-zero pendingOwner.
+        vm.chainId(L2_CHAIN);
+        vm.prank(aliasedSafe);
+        directory.register(
+            MockReleaseDirectory.Release({
+                chainId: L2_CHAIN,
+                target: address(target),
+                runtimeCodeHash: address(target).codehash,
+                activationTime: activationTime,
+                enabled: true
+            })
+        );
+        VerifyReleaseDirectoryRegister verifyRegPending = new VerifyReleaseDirectoryRegister();
+        vm.expectRevert("directory has pending owner");
+        verifyRegPending.run();
+        // Clearing pendingOwner back to address(0) with aliasedSafe owner passes register Verify.
+        directory.setPendingOwner(address(0));
+        verifyRegPending.run();
+        vm.chainId(L1_CHAIN);
+
+        // 3. Disable: wrong owner (raw unaliased Safe) refused in check(), sign(), and Verify.
+        directory.setOwner(INCIDENT_SAFE);
+        DisableHarness disWrongOwner = new DisableHarness();
+        vm.expectRevert("directory owner is not aliased incident multisig");
+        disWrongOwner.check();
+        vm.expectRevert("directory owner is not aliased incident multisig");
+        disWrongOwner.sign(new address[](0));
+        vm.chainId(L2_CHAIN);
+        VerifyReleaseDirectoryDisable verifyDisWrongOwner = new VerifyReleaseDirectoryDisable();
+        vm.expectRevert("directory owner mismatch");
+        verifyDisWrongOwner.run();
+        vm.chainId(L1_CHAIN);
+
+        // 4. Disable: aliased owner with non-zero pendingOwner refused in check(), sign(), and Verify.
+        directory.setOwner(aliasedSafe);
+        directory.setPendingOwner(address(0xBEEF));
+        DisableHarness disPending = new DisableHarness();
+        vm.expectRevert("directory has pending owner");
+        disPending.check();
+        vm.expectRevert("directory has pending owner");
+        disPending.sign(new address[](0));
+        vm.chainId(L2_CHAIN);
+        vm.prank(aliasedSafe);
+        directory.disable(address(target));
+        VerifyReleaseDirectoryDisable verifyDisPending = new VerifyReleaseDirectoryDisable();
+        vm.expectRevert("directory has pending owner");
+        verifyDisPending.run();
+
+        // 5. Clearing pendingOwner back to address(0) with aliasedSafe owner passes disable Verify.
+        directory.setPendingOwner(address(0));
+        verifyDisPending.run();
+        vm.chainId(L1_CHAIN);
     }
 
     function test_assertDepositRejectsMissingRevertedWrongSenderAndWrongCalldata() public {

@@ -87,6 +87,7 @@ contract ReleaseDirectoryDisable is MultisigScript {
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
         require(dir.activationDelay() > 0, "invalid release directory");
         require(dir.owner() == aliasedOwner, "directory owner is not aliased incident multisig");
+        require(dir.pendingOwner() == address(0), "directory has pending owner");
 
         Release memory existing = dir.releaseOf(releaseTarget);
         require(existing.target == releaseTarget, "release not registered");
@@ -122,7 +123,6 @@ contract ReleaseDirectoryDisable is MultisigScript {
 
         IReleaseDirectory dir = IReleaseDirectory(releaseDirectory);
         Release memory before = dir.releaseOf(releaseTarget);
-        address originalPendingOwner = dir.pendingOwner();
 
         bytes memory l2Data = _l2Calldata();
         vm.prank(aliasedOwner);
@@ -137,7 +137,7 @@ contract ReleaseDirectoryDisable is MultisigScript {
         require(afterRecord.runtimeCodeHash == before.runtimeCodeHash, "stored runtime code hash changed");
         require(afterRecord.activationTime == before.activationTime, "stored activation time changed");
         require(dir.owner() == aliasedOwner, "directory owner changed");
-        require(dir.pendingOwner() == originalPendingOwner, "directory pending owner changed");
+        require(dir.pendingOwner() == address(0), "directory pending owner changed");
 
         _exitL2(switched, previousFork);
     }
@@ -184,6 +184,7 @@ contract VerifyReleaseDirectoryDisable is Script {
     function run() external view {
         require(block.chainid == l2ChainId, "L2 chain id mismatch");
         require(directory.owner() == expectedOwner, "directory owner mismatch");
+        require(directory.pendingOwner() == address(0), "directory has pending owner");
         Release memory stored = directory.releaseOf(releaseTarget);
         require(stored.target == releaseTarget, "release not registered");
         require(!stored.enabled, "release still enabled");
