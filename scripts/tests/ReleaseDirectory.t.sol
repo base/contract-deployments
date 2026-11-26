@@ -13,14 +13,6 @@ import {
     Release as RegisterRelease
 } from "../script/ReleaseDirectoryRegister.s.sol";
 import {ReleaseDirectoryDisable, VerifyReleaseDirectoryDisable} from "../script/ReleaseDirectoryDisable.s.sol";
-import {
-    ReleaseDirectoryTransferOwnership,
-    VerifyReleaseDirectoryTransferOwnership
-} from "../script/ReleaseDirectoryTransferOwnership.s.sol";
-import {
-    ReleaseDirectoryAcceptOwnership,
-    VerifyReleaseDirectoryAcceptOwnership
-} from "../script/ReleaseDirectoryAcceptOwnership.s.sol";
 import {SimulationSafe, SimulationMulticall} from "./SimulationFixtures.sol";
 
 /// @notice Minimal local mock implementing the ReleaseDirectory ABI surface exercised by the standby scripts.
@@ -59,17 +51,6 @@ contract MockReleaseDirectory {
         require(msg.sender == owner, "not owner");
         require(_releases[target].target != address(0), "unknown");
         _releases[target].enabled = false;
-    }
-
-    function transferOwnership(address newOwner) external {
-        require(msg.sender == owner, "not owner");
-        pendingOwner = newOwner;
-    }
-
-    function acceptOwnership() external {
-        require(msg.sender == pendingOwner, "not pending");
-        owner = msg.sender;
-        pendingOwner = address(0);
     }
 
     function isEnabled(address target) external view returns (bool) {
@@ -177,46 +158,6 @@ contract DisableHarness is ReleaseDirectoryDisable {
     }
 }
 
-contract TransferOwnershipHarness is ReleaseDirectoryTransferOwnership {
-    function calls() external view returns (Call[] memory) {
-        return _buildCalls();
-    }
-
-    function safe() external view returns (address) {
-        return _ownerSafe();
-    }
-
-    function _enterL2() internal override returns (bool switched, uint256 previousFork) {
-        previousFork = block.chainid;
-        vm.chainId(l2ChainId);
-        switched = true;
-    }
-
-    function _exitL2(bool switched, uint256 previousFork) internal override {
-        if (switched) vm.chainId(previousFork);
-    }
-}
-
-contract AcceptOwnershipHarness is ReleaseDirectoryAcceptOwnership {
-    function calls() external view returns (Call[] memory) {
-        return _buildCalls();
-    }
-
-    function safe() external view returns (address) {
-        return _ownerSafe();
-    }
-
-    function _enterL2() internal override returns (bool switched, uint256 previousFork) {
-        previousFork = block.chainid;
-        vm.chainId(l2ChainId);
-        switched = true;
-    }
-
-    function _exitL2(bool switched, uint256 previousFork) internal override {
-        if (switched) vm.chainId(previousFork);
-    }
-}
-
 contract ReleaseDirectoryTemplatesTest is Test {
     // Matches config/mainnet.env INCIDENT_MULTISIG and its L2 alias.
     address internal constant INCIDENT_SAFE = 0x14536667Cd30e52C0b458BaACcB9faDA7046E056;
@@ -229,8 +170,6 @@ contract ReleaseDirectoryTemplatesTest is Test {
     // Canonical method selectors from ReleaseDirectory ABI.
     bytes4 internal constant REGISTER_SELECTOR = 0xb2680555;
     bytes4 internal constant DISABLE_SELECTOR = 0xe6c09edf;
-    bytes4 internal constant TRANSFER_OWNERSHIP_SELECTOR = 0xf2fde38b;
-    bytes4 internal constant ACCEPT_OWNERSHIP_SELECTOR = 0x79ba5097;
 
     SimulationPortal internal portal;
     MockReleaseDirectory internal directory;
@@ -262,14 +201,11 @@ contract ReleaseDirectoryTemplatesTest is Test {
         vm.setEnv("RELEASE_TARGET", vm.toString(address(target)));
         vm.setEnv("RELEASE_RUNTIME_CODE_HASH", vm.toString(address(target).codehash));
         vm.setEnv("ACTIVATION_TIME", vm.toString(uint256(NOW_TS + ACTIVATION_DELAY + 3600)));
-        vm.setEnv("EXPECTED_PENDING_OWNER", vm.toString(address(0)));
-        vm.setEnv("NEW_OWNER", vm.toString(address(0xCAFE)));
-        vm.setEnv("EXPECTED_CURRENT_OWNER", vm.toString(address(0xBEEF)));
         vm.setEnv("SAFE_NONCE", "");
     }
 
     // -------------------------------------------------------------------------
-    // c2: Exact function selectors, args, and L1->L2 deposit/aliasing path
+    // Exact function selectors, args, and L1->L2 deposit/aliasing path
     // -------------------------------------------------------------------------
 
     function test_registerBuildsExactDepositAndSelector() public {
@@ -317,38 +253,8 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertEq(calls[0].data, expectedDeposit);
     }
 
-    function test_transferOwnershipBuildsExactDepositAndSelector() public {
-        _setBaseEnv();
-        TransferOwnershipHarness script = new TransferOwnershipHarness();
-        MultisigScript.Call[] memory calls = script.calls();
-        assertEq(calls.length, 1);
-        assertEq(uint256(calls[0].operation), uint256(Enum.Operation.Call));
-        assertEq(calls[0].target, address(portal));
-        assertEq(calls[0].value, 0);
-
-        bytes memory expectedL2 = abi.encodeWithSelector(TRANSFER_OWNERSHIP_SELECTOR, address(0xCAFE));
-        bytes memory expectedDeposit =
-            abi.encodeCall(IOptimismPortal2.depositTransaction, (address(directory), 0, 150_000, false, expectedL2));
-        assertEq(calls[0].data, expectedDeposit);
-    }
-
-    function test_acceptOwnershipBuildsExactDepositAndSelector() public {
-        _setBaseEnv();
-        AcceptOwnershipHarness script = new AcceptOwnershipHarness();
-        MultisigScript.Call[] memory calls = script.calls();
-        assertEq(calls.length, 1);
-        assertEq(uint256(calls[0].operation), uint256(Enum.Operation.Call));
-        assertEq(calls[0].target, address(portal));
-        assertEq(calls[0].value, 0);
-
-        bytes memory expectedL2 = abi.encodeWithSelector(ACCEPT_OWNERSHIP_SELECTOR);
-        bytes memory expectedDeposit =
-            abi.encodeCall(IOptimismPortal2.depositTransaction, (address(directory), 0, 150_000, false, expectedL2));
-        assertEq(calls[0].data, expectedDeposit);
-    }
-
     // -------------------------------------------------------------------------
-    // c3: End-to-end L1 Safe + Portal + L2 ReleaseDirectory simulation
+    // End-to-end L1 Safe + Portal + L2 ReleaseDirectory simulation
     // -------------------------------------------------------------------------
 
     function test_registerEndToEndSignSimulationAndVerify() public {
@@ -463,69 +369,6 @@ contract ReleaseDirectoryTemplatesTest is Test {
         assertFalse(directory.isEnabled(address(target)));
     }
 
-    function test_transferOwnershipNominateAndCancelEndToEnd() public {
-        _setBaseEnv();
-        // Verify fails before transfer.
-        vm.chainId(L2_CHAIN);
-        VerifyReleaseDirectoryTransferOwnership nominateVerifier = new VerifyReleaseDirectoryTransferOwnership();
-        vm.expectRevert("pending owner mismatch");
-        nominateVerifier.run();
-        vm.chainId(L1_CHAIN);
-
-        // Nominate 0xCAFE.
-        TransferOwnershipHarness nominate = new TransferOwnershipHarness();
-        nominate.check();
-        nominate.sign(new address[](0));
-        assertEq(portal.lastFrom(), aliasedSafe);
-        assertEq(directory.owner(), aliasedSafe);
-        assertEq(directory.pendingOwner(), address(0xCAFE));
-
-        vm.chainId(L2_CHAIN);
-        nominateVerifier.run();
-        vm.chainId(L1_CHAIN);
-
-        // Cancel pending transfer with NEW_OWNER = address(0).
-        vm.setEnv("EXPECTED_PENDING_OWNER", vm.toString(address(0xCAFE)));
-        vm.setEnv("NEW_OWNER", vm.toString(address(0)));
-        TransferOwnershipHarness cancel = new TransferOwnershipHarness();
-        cancel.check();
-        cancel.sign(new address[](0));
-        assertEq(directory.owner(), aliasedSafe);
-        assertEq(directory.pendingOwner(), address(0));
-
-        vm.chainId(L2_CHAIN);
-        (new VerifyReleaseDirectoryTransferOwnership()).run();
-    }
-
-    function test_acceptOwnershipEndToEnd() public {
-        _setBaseEnv();
-        address priorOwner = address(0xBEEF);
-        MockReleaseDirectory handoff = new MockReleaseDirectory(priorOwner, ACTIVATION_DELAY);
-        vm.prank(priorOwner);
-        handoff.transferOwnership(aliasedSafe);
-
-        vm.setEnv("RELEASE_DIRECTORY", vm.toString(address(handoff)));
-        vm.setEnv("EXPECTED_CURRENT_OWNER", vm.toString(priorOwner));
-
-        // Verify fails before acceptance.
-        vm.chainId(L2_CHAIN);
-        VerifyReleaseDirectoryAcceptOwnership acceptVerifier = new VerifyReleaseDirectoryAcceptOwnership();
-        vm.expectRevert("directory owner mismatch");
-        acceptVerifier.run();
-        vm.chainId(L1_CHAIN);
-
-        AcceptOwnershipHarness script = new AcceptOwnershipHarness();
-        script.check();
-        script.sign(new address[](0));
-
-        assertEq(portal.lastFrom(), aliasedSafe);
-        assertEq(handoff.owner(), aliasedSafe);
-        assertEq(handoff.pendingOwner(), address(0));
-
-        vm.chainId(L2_CHAIN);
-        acceptVerifier.run();
-    }
-
     // -------------------------------------------------------------------------
     // Input validation and negative guards
     // -------------------------------------------------------------------------
@@ -597,40 +440,6 @@ contract ReleaseDirectoryTemplatesTest is Test {
         DisableHarness alreadyDisabled = new DisableHarness();
         vm.expectRevert("release already disabled");
         alreadyDisabled.check();
-    }
-
-    function test_transferOwnershipRejectsRawL1SafeAndNoOp() public {
-        _setBaseEnv();
-        vm.setEnv("NEW_OWNER", vm.toString(INCIDENT_SAFE));
-        TransferOwnershipHarness rawL1 = new TransferOwnershipHarness();
-        vm.expectRevert("new owner cannot be unaliased L1 incident multisig");
-        rawL1.check();
-
-        vm.setEnv("NEW_OWNER", vm.toString(aliasedSafe));
-        TransferOwnershipHarness selfTransfer = new TransferOwnershipHarness();
-        vm.expectRevert("new owner is already current owner");
-        selfTransfer.check();
-
-        vm.setEnv("NEW_OWNER", vm.toString(address(0)));
-        TransferOwnershipHarness noOp = new TransferOwnershipHarness();
-        vm.expectRevert("new owner matches expected pending owner");
-        noOp.check();
-    }
-
-    function test_acceptOwnershipRejectsNonPendingAliasedSafe() public {
-        _setBaseEnv();
-        vm.setEnv("EXPECTED_CURRENT_OWNER", vm.toString(aliasedSafe));
-        AcceptOwnershipHarness alreadyOwner = new AcceptOwnershipHarness();
-        vm.expectRevert("aliased incident multisig is already owner");
-        alreadyOwner.check();
-
-        address priorOwner = address(0xBEEF);
-        MockReleaseDirectory otherDir = new MockReleaseDirectory(priorOwner, ACTIVATION_DELAY);
-        vm.setEnv("RELEASE_DIRECTORY", vm.toString(address(otherDir)));
-        vm.setEnv("EXPECTED_CURRENT_OWNER", vm.toString(priorOwner));
-        AcceptOwnershipHarness notPending = new AcceptOwnershipHarness();
-        vm.expectRevert("pending owner is not aliased incident multisig");
-        notPending.check();
     }
 
     function test_assertDepositRejectsMissingRevertedWrongSenderAndWrongCalldata() public {

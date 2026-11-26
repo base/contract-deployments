@@ -15,23 +15,30 @@ UPDATE_ENV = INCIDENT_MULTISIG=$(INCIDENT_MULTISIG) \
 	RELEASE_TARGET=$(RELEASE_TARGET) \
 	$(if $(strip $(SAFE_NONCE)),SAFE_NONCE=$(SAFE_NONCE))
 
-.PHONY: validate-config build validate gen-validation-cb execute verify
+.PHONY: validate-config check-deps build validate gen-validation-cb execute verify
 validate-config:
 	@python3 $(REPO_ROOT)/scripts/standby-task.py check-release-directory-disable --repo "$(REPO_ROOT)" --task "$(CURDIR)" --network "$(TASK_NETWORK)"
 
-build: validate-config bootstrap-mise
+deps: validate-config
+clean-lib: validate-config
+forge-deps: validate-config clean-lib
+
+check-deps: validate-config
+	@python3 $(REPO_ROOT)/scripts/standby-task.py check-release-directory-deps --project "$(PROJECT_DIR)"
+
+build: validate-config check-deps bootstrap-mise
 	cd $(PROJECT_DIR) && $(MISE_EXEC) forge build $(SCRIPT_FILE)
 
-validate: validate-config bootstrap-mise
+validate: validate-config check-deps bootstrap-mise
 	cd $(PROJECT_DIR) && $(UPDATE_ENV) $(MISE_EXEC) forge script --rpc-url $(RPC_URL) $(SCRIPT_NAME) --sig "check()"
 
-gen-validation-cb: validate-config deps-signer-tool
+gen-validation-cb: validate-config check-deps deps-signer-tool
 	$(call GEN_VALIDATION,$(SCRIPT_NAME),,$(CB_SENDER),base-signer.json,$(UPDATE_ENV))
 	@python3 $(REPO_ROOT)/scripts/standby-task.py skip-origin "$(VALIDATIONS_DIR)/base-signer.json"
 
-execute: validate-config bootstrap-mise
+execute: validate-config check-deps bootstrap-mise
 	export $(UPDATE_ENV); $(call MULTISIG_EXECUTE,$(SIGNATURES))
 
-verify: validate-config bootstrap-mise
+verify: validate-config check-deps bootstrap-mise
 	cd $(PROJECT_DIR) && $(UPDATE_ENV) $(MISE_EXEC) forge script \
 		--rpc-url $(L2_RPC_URL) $(SCRIPT_FILE):VerifyReleaseDirectoryDisable --sig "run()"

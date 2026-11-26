@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -115,6 +116,19 @@ def check_verifier(repo, task, network):
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
 
+RELEASE_DIRECTORY_CONTRACTS_COMMIT = "385f21a41f277d287db92fffe88dca41299162ea"
+RELEASE_DIRECTORY_CONTRACT_DIGESTS = {
+    "scripts/universal/MultisigScript.sol": "6b4a58d66b8747a912800d9dca3a5468f1242a28577dabad62d2ca7351ff0ba7",
+    "scripts/universal/Simulation.sol": "b044bf22b5323e2d659921022ad63850aea905820983296114e6bc7585f40b40",
+    "scripts/universal/Signatures.sol": "d57e61f6cb7cee09488894c8366c36db431497c0cea38b9e0665baaf578d2fec",
+    "scripts/universal/StateDiff.sol": "648c054b04878fe2966acfdb157adde6a23a64aefa90d5511421c56aaa616bde",
+    "scripts/universal/IGnosisSafe.sol": "2b8acb96d438c47bb2b6fa278c1fae1dfab0dc16b735b7b3c26e96f8562353e3",
+    "interfaces/L1/IOptimismPortal2.sol": "47f69ad7f180be0aa8acb6d2bcedaa5e040154a481184901130e61ec27730d28",
+    "src/vendor/AddressAliasHelper.sol": "5e50ac377582ca57313e14676ddb32665726e7f331f6e908158c728655798e2e",
+    "snapshots/semver-lock.json": "c65f5455a3803f0be3273c9d9795ae636ea1d333c44cd288c43ca843cd3f6fce",
+}
+
+
 def _check_hex_value(values, key, hex_len, allow_zero=False):
     value = values.get(key, "")
     if not re.fullmatch(rf"0x[0-9a-fA-F]{{{hex_len}}}", value):
@@ -133,8 +147,11 @@ def _check_release_directory_common(repo, task, network, required_keys):
     values = inputs(config / ".env")
     if "RECORD_STATE_DIFF" in values:
         raise ValueError("RECORD_STATE_DIFF is injected by the signer tool, not a task input")
-    if not re.fullmatch(r"[0-9a-f]{40}", values.get("BASE_CONTRACTS_COMMIT", "")):
-        raise ValueError("invalid BASE_CONTRACTS_COMMIT")
+    if values.get("BASE_CONTRACTS_COMMIT") != RELEASE_DIRECTORY_CONTRACTS_COMMIT:
+        raise ValueError(
+            "unsupported BASE_CONTRACTS_COMMIT; requires the reviewed base/contracts pin "
+            f"{RELEASE_DIRECTORY_CONTRACTS_COMMIT}"
+        )
     _check_hex_value(values, "RELEASE_DIRECTORY", 40, allow_zero=False)
     if "SAFE_NONCE" in values:
         nonce = values["SAFE_NONCE"]
@@ -169,19 +186,41 @@ def check_release_directory_disable(repo, task, network):
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
 
-def check_release_directory_transfer_ownership(repo, task, network):
-    values = _check_release_directory_common(repo, task, network, ("EXPECTED_PENDING_OWNER", "NEW_OWNER"))
-    expected_pending = _check_hex_value(values, "EXPECTED_PENDING_OWNER", 40, allow_zero=True)
-    new_owner = _check_hex_value(values, "NEW_OWNER", 40, allow_zero=True)
-    if new_owner.lower() == expected_pending.lower():
-        raise ValueError("NEW_OWNER must differ from EXPECTED_PENDING_OWNER")
-    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
-
-def check_release_directory_accept_ownership(repo, task, network):
-    values = _check_release_directory_common(repo, task, network, ("EXPECTED_CURRENT_OWNER",))
-    _check_hex_value(values, "EXPECTED_CURRENT_OWNER", 40, allow_zero=False)
-    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+def check_release_directory_deps(project):
+    contracts_dir = project / "lib" / "contracts"
+    if not contracts_dir.is_dir():
+        raise ValueError(
+            f"missing base/contracts checkout at {contracts_dir}; run make TASK_NETWORK=<network> deps"
+        )
+    if (contracts_dir / ".git").exists():
+        try:
+            head = git(contracts_dir, "rev-parse", "HEAD").decode().strip()
+            dirty = git(contracts_dir, "status", "--porcelain").decode().strip()
+        except subprocess.CalledProcessError:
+            raise ValueError(f"cannot verify base/contracts git checkout at {contracts_dir}") from None
+        if head != RELEASE_DIRECTORY_CONTRACTS_COMMIT:
+            raise ValueError(
+                f"stale base/contracts checkout at {contracts_dir}: found {head}, "
+                f"expected reviewed pin {RELEASE_DIRECTORY_CONTRACTS_COMMIT}; run make TASK_NETWORK=<network> deps"
+            )
+        if dirty:
+            raise ValueError(
+                f"dirty base/contracts checkout at {contracts_dir}; run make TASK_NETWORK=<network> deps"
+            )
+    for rel, expected_digest in RELEASE_DIRECTORY_CONTRACT_DIGESTS.items():
+        path = contracts_dir / rel
+        if not path.is_file():
+            raise ValueError(
+                f"incomplete base/contracts checkout at {contracts_dir}: missing {rel}; "
+                "run make TASK_NETWORK=<network> deps"
+            )
+        actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual_digest != expected_digest:
+            raise ValueError(
+                f"base/contracts file {rel} does not match reviewed pin {RELEASE_DIRECTORY_CONTRACTS_COMMIT}; "
+                "run make TASK_NETWORK=<network> deps"
+            )
 
 
 def archive(repo, task, network, date):
@@ -275,8 +314,6 @@ def main():
         "check-verifier",
         "check-release-directory-register",
         "check-release-directory-disable",
-        "check-release-directory-transfer-ownership",
-        "check-release-directory-accept-ownership",
         "archive",
     ):
         target = sub.add_parser(command)
@@ -286,6 +323,7 @@ def main():
         if command == "archive":
             target.add_argument("--date", required=True)
     sub.add_parser("skip-origin").add_argument("validation", type=Path)
+    sub.add_parser("check-release-directory-deps").add_argument("--project", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "skip-origin":
@@ -300,10 +338,8 @@ def main():
             check_release_directory_register(args.repo.resolve(), args.task.resolve(), args.network)
         elif args.command == "check-release-directory-disable":
             check_release_directory_disable(args.repo.resolve(), args.task.resolve(), args.network)
-        elif args.command == "check-release-directory-transfer-ownership":
-            check_release_directory_transfer_ownership(args.repo.resolve(), args.task.resolve(), args.network)
-        elif args.command == "check-release-directory-accept-ownership":
-            check_release_directory_accept_ownership(args.repo.resolve(), args.task.resolve(), args.network)
+        elif args.command == "check-release-directory-deps":
+            check_release_directory_deps(args.project.resolve())
         else:
             archive(args.repo.resolve(), args.task.resolve(), args.network, args.date)
     except (ValueError, OSError) as error:

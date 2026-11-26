@@ -494,11 +494,13 @@ class VerifierArtifacts(StandbyFixture):
 
 
 class ReleaseDirectoryStandby(StandbyFixture):
+    REVIEWED_PIN = "385f21a41f277d287db92fffe88dca41299162ea"
+    VERIFIER_PIN = "8c21f6d08a36b4059ae2bb8938f1e7e758a0e962"
     OPERATIONS = {
         "release-directory-register": (
             "check-release-directory-register",
             {
-                "BASE_CONTRACTS_COMMIT": "385f21a41f277d287db92fffe88dca41299162ea",
+                "BASE_CONTRACTS_COMMIT": REVIEWED_PIN,
                 "RELEASE_DIRECTORY": "0x" + "11" * 20,
                 "RELEASE_TARGET": "0x" + "22" * 20,
                 "RELEASE_RUNTIME_CODE_HASH": "0x" + "33" * 32,
@@ -508,26 +510,9 @@ class ReleaseDirectoryStandby(StandbyFixture):
         "release-directory-disable": (
             "check-release-directory-disable",
             {
-                "BASE_CONTRACTS_COMMIT": "385f21a41f277d287db92fffe88dca41299162ea",
+                "BASE_CONTRACTS_COMMIT": REVIEWED_PIN,
                 "RELEASE_DIRECTORY": "0x" + "11" * 20,
                 "RELEASE_TARGET": "0x" + "22" * 20,
-            },
-        ),
-        "release-directory-transfer-ownership": (
-            "check-release-directory-transfer-ownership",
-            {
-                "BASE_CONTRACTS_COMMIT": "385f21a41f277d287db92fffe88dca41299162ea",
-                "RELEASE_DIRECTORY": "0x" + "11" * 20,
-                "EXPECTED_PENDING_OWNER": "0x" + "00" * 20,
-                "NEW_OWNER": "0x" + "44" * 20,
-            },
-        ),
-        "release-directory-accept-ownership": (
-            "check-release-directory-accept-ownership",
-            {
-                "BASE_CONTRACTS_COMMIT": "385f21a41f277d287db92fffe88dca41299162ea",
-                "RELEASE_DIRECTORY": "0x" + "11" * 20,
-                "EXPECTED_CURRENT_OWNER": "0x" + "55" * 20,
             },
         ),
     }
@@ -561,6 +546,15 @@ class ReleaseDirectoryStandby(StandbyFixture):
         (self.config / ".env").write_text("".join(f"{k}={v}\n" for k, v in merged.items()))
         (self.config / "README.md").write_text(f"# Fixture {op}\n\nStatus: READY TO SIGN\n")
 
+    def test_ownership_templates_removed(self):
+        for removed in ("release-directory-transfer-ownership", "release-directory-accept-ownership"):
+            with self.subTest(removed=removed):
+                self.assertFalse((ROOT / "standby/evm/tasks" / removed).exists())
+        for command in ("check-release-directory-transfer-ownership", "check-release-directory-accept-ownership"):
+            with self.subTest(command=command):
+                result = run("python3", str(self.repo / "scripts/standby-task.py"), command, cwd=self.repo)
+                self.assertNotEqual(result.returncode, 0)
+
     def test_canonical_directories_have_no_invocation_data(self):
         for op in self.OPERATIONS:
             with self.subTest(op=op):
@@ -576,7 +570,7 @@ class ReleaseDirectoryStandby(StandbyFixture):
         self.env["TASK_NETWORK"] = "local"
         for op in self.OPERATIONS:
             self._setup_op(op)
-            for target in ("prepare", "build", "validate", "gen-validation-cb", "execute", "verify", "archive-task"):
+            for target in ("prepare", "deps", "check-deps", "build", "validate", "gen-validation-cb", "execute", "verify", "archive-task"):
                 with self.subTest(op=op, target=target):
                     result = self.make(target, None)
                     self.assertNotEqual(result.returncode, 0)
@@ -592,8 +586,95 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 result = self.make("prepare", "local")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_rejects_alternate_contracts_pin_without_touching_lib(self):
+        overrides = self.repo / "offline.mk"
+        overrides.write_text("bootstrap-mise install-eip712sign: ; @true\n")
+        stub = self.repo / "offline-install.sh"
+        stub.write_text("#!/bin/sh\nmkdir -p lib\nprintf 'overwritten\\n' > lib/installed\n")
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                self._setup_op(op, {"BASE_CONTRACTS_COMMIT": self.VERIFIER_PIN})
+                result = self.make("prepare", "local")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
+
+                project = self.repo / f"project-{op}"
+                lib = project / "lib"
+                lib.mkdir(parents=True)
+                sentinel = lib / "existing"
+                sentinel.write_bytes(b"shared dependency\n")
+                for jobs in ("-j1", "-j4"):
+                    result = self.make(
+                        "deps", "local", jobs, "-f", "Makefile", "-f", str(overrides),
+                        f"PROJECT_DIR={project}", f"MISE_EXEC=sh {stub}", f"GOPATH={self.repo / 'gopath'}",
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
+                    self.assertEqual(list(lib.iterdir()), [sentinel])
+                    self.assertEqual(sentinel.read_bytes(), b"shared dependency\n")
+
+    def test_rejects_stale_or_missing_shared_contracts_checkout(self):
+        overrides = self.repo / "offline-check.mk"
+        overrides.write_text("bootstrap-mise deps-signer-tool: ; @true\n")
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                self._setup_op(op)
+                project = self.repo / f"stale-{op}"
+                (project / "lib/contracts").mkdir(parents=True)
+                # 1. Missing reviewed files in lib/contracts fails check-deps on every forge target.
+                for target in ("check-deps", "build", "validate", "gen-validation-cb", "execute", "verify"):
+                    result = self.make(
+                        target, "local", "-f", "Makefile", "-f", str(overrides),
+                        f"PROJECT_DIR={project}", "MISE_EXEC=true",
+                        "CB_SENDER=0x0000000000000000000000000000000000009999",
+                        "SIGNATURES=0x00",
+                    )
+                    self.assertNotEqual(result.returncode, 0, f"{op}/{target}: {result.stdout}{result.stderr}")
+                    self.assertIn("base/contracts", result.stderr)
+
+                # 2. Checkout with .git pointing at the verifier pin (or modified file) fails check-deps.
+                contracts_dir = project / "lib/contracts"
+                for rel in (
+                    "scripts/universal/MultisigScript.sol",
+                    "scripts/universal/Simulation.sol",
+                    "scripts/universal/Signatures.sol",
+                    "scripts/universal/StateDiff.sol",
+                    "scripts/universal/IGnosisSafe.sol",
+                    "interfaces/L1/IOptimismPortal2.sol",
+                    "src/vendor/AddressAliasHelper.sol",
+                    "snapshots/semver-lock.json",
+                ):
+                    dst = contracts_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    src = ROOT / "active/evm/lib/contracts" / rel
+                    if src.is_file():
+                        shutil.copy2(src, dst)
+                    else:
+                        dst.write_text("// placeholder\n")
+                # Tamper with IOptimismPortal2.sol (as happens when lib/contracts is at 8c21f6d0).
+                (contracts_dir / "interfaces/L1/IOptimismPortal2.sol").write_text("// stale pin\n")
+                result = self.make(
+                    "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
+                    f"PROJECT_DIR={project}",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("IOptimismPortal2.sol", result.stderr)
+
+                # If real active/evm/lib/contracts is installed at the reviewed pin, check-deps passes.
+                if (ROOT / "active/evm/lib/contracts/interfaces/L1/IOptimismPortal2.sol").is_file():
+                    shutil.copy2(
+                        ROOT / "active/evm/lib/contracts/interfaces/L1/IOptimismPortal2.sol",
+                        contracts_dir / "interfaces/L1/IOptimismPortal2.sol",
+                    )
+                    result = self.make(
+                        "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
+                        f"PROJECT_DIR={project}",
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_prepare_rejects_invalid_inputs_and_record_state_diff(self):
         bad_cases = [
+            ("release-directory-register", {"BASE_CONTRACTS_COMMIT": self.VERIFIER_PIN}, "unsupported BASE_CONTRACTS_COMMIT"),
             ("release-directory-register", {"RELEASE_DIRECTORY": "0x" + "00" * 20}, "RELEASE_DIRECTORY"),
             ("release-directory-register", {"RELEASE_TARGET": "0x" + "00" * 20}, "RELEASE_TARGET"),
             ("release-directory-register", {"RELEASE_RUNTIME_CODE_HASH": "0x" + "00" * 32}, "RELEASE_RUNTIME_CODE_HASH"),
@@ -602,9 +683,8 @@ class ReleaseDirectoryStandby(StandbyFixture):
             ("release-directory-register", {"SAFE_NONCE": "-1"}, "SAFE_NONCE"),
             ("release-directory-register", {"RECORD_STATE_DIFF": "true"}, "injected by the signer tool"),
             ("release-directory-register", {"UNEXPECTED_KEY": "1"}, "unexpected task inputs"),
+            ("release-directory-disable", {"BASE_CONTRACTS_COMMIT": self.VERIFIER_PIN}, "unsupported BASE_CONTRACTS_COMMIT"),
             ("release-directory-disable", {"RELEASE_TARGET": "0x1234"}, "RELEASE_TARGET"),
-            ("release-directory-transfer-ownership", {"NEW_OWNER": "0x" + "00" * 20}, "NEW_OWNER must differ"),
-            ("release-directory-accept-ownership", {"EXPECTED_CURRENT_OWNER": "0x" + "00" * 20}, "EXPECTED_CURRENT_OWNER"),
         ]
         for op, overrides, expected in bad_cases:
             with self.subTest(op=op, overrides=overrides):
@@ -649,7 +729,6 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 )
                 for name, data in before.items():
                     self.assertEqual((archived / name).read_bytes(), data, name)
-
 
 if __name__ == "__main__":
     unittest.main()

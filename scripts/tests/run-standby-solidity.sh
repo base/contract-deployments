@@ -39,7 +39,7 @@ fi
 cp "$root/scripts/tests/$test" "$fixture/test/"
 cp "$root/scripts/tests/SimulationFixtures.sol" "$fixture/test/"
 if [ "$operation" = "release-directory" ]; then
-    for op in release-directory-register release-directory-disable release-directory-transfer-ownership release-directory-accept-ownership; do
+    for op in release-directory-register release-directory-disable; do
         cp "$root/standby/evm/tasks/$op/script"/*.sol "$fixture/script/"
     done
 else
