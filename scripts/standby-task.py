@@ -118,14 +118,31 @@ def check_verifier(repo, task, network):
 
 RELEASE_DIRECTORY_CONTRACTS_COMMIT = "385f21a41f277d287db92fffe88dca41299162ea"
 RELEASE_DIRECTORY_CONTRACT_DIGESTS = {
-    "scripts/universal/MultisigScript.sol": "6b4a58d66b8747a912800d9dca3a5468f1242a28577dabad62d2ca7351ff0ba7",
-    "scripts/universal/Simulation.sol": "b044bf22b5323e2d659921022ad63850aea905820983296114e6bc7585f40b40",
-    "scripts/universal/Signatures.sol": "d57e61f6cb7cee09488894c8366c36db431497c0cea38b9e0665baaf578d2fec",
-    "scripts/universal/StateDiff.sol": "648c054b04878fe2966acfdb157adde6a23a64aefa90d5511421c56aaa616bde",
-    "scripts/universal/IGnosisSafe.sol": "2b8acb96d438c47bb2b6fa278c1fae1dfab0dc16b735b7b3c26e96f8562353e3",
     "interfaces/L1/IOptimismPortal2.sol": "47f69ad7f180be0aa8acb6d2bcedaa5e040154a481184901130e61ec27730d28",
-    "src/vendor/AddressAliasHelper.sol": "5e50ac377582ca57313e14676ddb32665726e7f331f6e908158c728655798e2e",
+    "interfaces/L1/IProxyAdminOwnedBase.sol": "3d862e717aca83b47daf8f75c4fe60ae3bb47e7e4ded595460a678a05419406e",
+    "interfaces/L1/IResourceMetering.sol": "33d1370dfac9bedcbe7920e413553605204498aa0fd6260c9a4e2d1426f4695c",
+    "interfaces/L1/ISuperchainConfig.sol": "a81ad852812975d9280ed54df535ddd3b0862e00b4a53e6db0cc8a8e8fb7b541",
+    "interfaces/L1/ISystemConfig.sol": "f21d53dafef823cfbadd1d7f698b242f0e4c9b7fab5148e09ab6a598062d3ce1",
+    "interfaces/L1/proofs/IAnchorStateRegistry.sol": "b6ebe71d5b8bd27fc64b3487bef4893c2cf396b6eca6f40c383c5b7b64416095",
+    "interfaces/L1/proofs/IDisputeGame.sol": "c75ac70c4f2505db3088927cf64d364fa9de35e226c164200ebd52d888d5f779",
+    "interfaces/L1/proofs/IDisputeGameFactory.sol": "a7df3aec1a640ff77187d8459b678e98c82322280dfd5fddb3ab75333ce06d29",
+    "interfaces/L1/proofs/IInitializable.sol": "0d19fb1d995fc4f9b12991b2faff33be330a5b2b014c4b208e9a9a6bc81bbbbc",
+    "interfaces/legacy/IAddressManager.sol": "5c58f940752abb1441f1b2f58b524641ebea878d0d613de528d7c23ecd15ab39",
+    "interfaces/universal/ICBMulticall.sol": "6f404a7d1e4955e414143b219fec1cf1a74ac8b88e9a5e0bffc990778909355d",
+    "interfaces/universal/IOwnable.sol": "92defc25cc4def07682383d297ae43c74ec3f5b234a82ad4669dc5d011c618c7",
+    "interfaces/universal/IProxyAdmin.sol": "3e6135cfbb9c075bddc38130c352f81a323fd7a6a92ee9a32e28a0aed50b5e4a",
+    "interfaces/universal/IReinitializableBase.sol": "f0cba9cf3d6a10047dc99daeeb8da902d29cb74d44e89dd1b573c9d4e42c4094",
+    "scripts/universal/IGnosisSafe.sol": "2b8acb96d438c47bb2b6fa278c1fae1dfab0dc16b735b7b3c26e96f8562353e3",
+    "scripts/universal/MultisigScript.sol": "6b4a58d66b8747a912800d9dca3a5468f1242a28577dabad62d2ca7351ff0ba7",
+    "scripts/universal/Signatures.sol": "d57e61f6cb7cee09488894c8366c36db431497c0cea38b9e0665baaf578d2fec",
+    "scripts/universal/Simulation.sol": "b044bf22b5323e2d659921022ad63850aea905820983296114e6bc7585f40b40",
+    "scripts/universal/StateDiff.sol": "648c054b04878fe2966acfdb157adde6a23a64aefa90d5511421c56aaa616bde",
     "snapshots/semver-lock.json": "c65f5455a3803f0be3273c9d9795ae636ea1d333c44cd288c43ca843cd3f6fce",
+    "src/libraries/Bytes.sol": "c766c5343b32068e893f81d2f5dbe8e7c48bb8680d1c9b5e1368c74538500cf1",
+    "src/libraries/Types.sol": "100f2f7f3183837fe114f26b24c41fc8c50786d274699bd1330796fc97e93bd9",
+    "src/libraries/bridge/LibUDT.sol": "85ceabfb7af9f5b920e76fe4cb8428785791718c3951b9c471b8c4c62c07e526",
+    "src/libraries/bridge/Types.sol": "4eb797c1d00d7422809ff0c1805c9fa8a4482090e58fa7d877880fe3117614e2",
+    "src/vendor/AddressAliasHelper.sol": "5e50ac377582ca57313e14676ddb32665726e7f331f6e908158c728655798e2e",
 }
 
 
@@ -138,7 +155,7 @@ def _check_hex_value(values, key, hex_len, allow_zero=False):
     return value
 
 
-def _check_release_directory_common(repo, task, network, required_keys):
+def _check_release_directory_common(repo, task, network, required_keys, contracts_commit=None):
     identifier(task.name, "task identifier")
     identifier(network, "network identifier")
     config = task / "config" / network
@@ -147,7 +164,9 @@ def _check_release_directory_common(repo, task, network, required_keys):
     values = inputs(config / ".env")
     if "RECORD_STATE_DIFF" in values:
         raise ValueError("RECORD_STATE_DIFF is injected by the signer tool, not a task input")
-    if values.get("BASE_CONTRACTS_COMMIT") != RELEASE_DIRECTORY_CONTRACTS_COMMIT:
+    if values.get("BASE_CONTRACTS_COMMIT") != RELEASE_DIRECTORY_CONTRACTS_COMMIT or (
+        contracts_commit is not None and contracts_commit != RELEASE_DIRECTORY_CONTRACTS_COMMIT
+    ):
         raise ValueError(
             "unsupported BASE_CONTRACTS_COMMIT; requires the reviewed base/contracts pin "
             f"{RELEASE_DIRECTORY_CONTRACTS_COMMIT}"
@@ -168,9 +187,13 @@ def _check_release_directory_common(repo, task, network, required_keys):
     return values
 
 
-def check_release_directory_register(repo, task, network):
+def check_release_directory_register(repo, task, network, contracts_commit=None):
     values = _check_release_directory_common(
-        repo, task, network, ("RELEASE_TARGET", "RELEASE_RUNTIME_CODE_HASH", "ACTIVATION_TIME")
+        repo,
+        task,
+        network,
+        ("RELEASE_TARGET", "RELEASE_RUNTIME_CODE_HASH", "ACTIVATION_TIME"),
+        contracts_commit=contracts_commit,
     )
     _check_hex_value(values, "RELEASE_TARGET", 40, allow_zero=False)
     _check_hex_value(values, "RELEASE_RUNTIME_CODE_HASH", 64, allow_zero=False)
@@ -180,8 +203,10 @@ def check_release_directory_register(repo, task, network):
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
 
-def check_release_directory_disable(repo, task, network):
-    values = _check_release_directory_common(repo, task, network, ("RELEASE_TARGET",))
+def check_release_directory_disable(repo, task, network, contracts_commit=None):
+    values = _check_release_directory_common(
+        repo, task, network, ("RELEASE_TARGET",), contracts_commit=contracts_commit
+    )
     _check_hex_value(values, "RELEASE_TARGET", 40, allow_zero=False)
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
@@ -320,6 +345,8 @@ def main():
         target.add_argument("--repo", type=Path, required=True)
         target.add_argument("--task", type=Path, required=True)
         target.add_argument("--network", required=True)
+        if command in ("check-release-directory-register", "check-release-directory-disable"):
+            target.add_argument("--contracts-commit")
         if command == "archive":
             target.add_argument("--date", required=True)
     sub.add_parser("skip-origin").add_argument("validation", type=Path)
@@ -335,9 +362,13 @@ def main():
         elif args.command == "check-verifier":
             check_verifier(args.repo.resolve(), args.task.resolve(), args.network)
         elif args.command == "check-release-directory-register":
-            check_release_directory_register(args.repo.resolve(), args.task.resolve(), args.network)
+            check_release_directory_register(
+                args.repo.resolve(), args.task.resolve(), args.network, args.contracts_commit
+            )
         elif args.command == "check-release-directory-disable":
-            check_release_directory_disable(args.repo.resolve(), args.task.resolve(), args.network)
+            check_release_directory_disable(
+                args.repo.resolve(), args.task.resolve(), args.network, args.contracts_commit
+            )
         elif args.command == "check-release-directory-deps":
             check_release_directory_deps(args.project.resolve())
         else:

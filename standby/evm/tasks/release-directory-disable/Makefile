@@ -17,7 +17,7 @@ UPDATE_ENV = INCIDENT_MULTISIG=$(INCIDENT_MULTISIG) \
 
 .PHONY: validate-config check-deps build validate gen-validation-cb execute verify
 validate-config:
-	@python3 $(REPO_ROOT)/scripts/standby-task.py check-release-directory-disable --repo "$(REPO_ROOT)" --task "$(CURDIR)" --network "$(TASK_NETWORK)"
+	@python3 $(REPO_ROOT)/scripts/standby-task.py check-release-directory-disable --repo "$(REPO_ROOT)" --task "$(CURDIR)" --network "$(TASK_NETWORK)" --contracts-commit "$(BASE_CONTRACTS_COMMIT)"
 
 deps: validate-config
 clean-lib: validate-config

@@ -612,6 +612,17 @@ class ReleaseDirectoryStandby(StandbyFixture):
                     self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
                     self.assertEqual(list(lib.iterdir()), [sentinel])
                     self.assertEqual(sentinel.read_bytes(), b"shared dependency\n")
+                # Also reject a command-line Make override even when config/<network>/.env has the reviewed pin.
+                self._setup_op(op)
+                result = self.make(
+                    "deps", "local", "-f", "Makefile", "-f", str(overrides),
+                    f"PROJECT_DIR={project}", f"MISE_EXEC=sh {stub}", f"GOPATH={self.repo / 'gopath'}",
+                    f"BASE_CONTRACTS_COMMIT={self.VERIFIER_PIN}",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
+                self.assertEqual(list(lib.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_bytes(), b"shared dependency\n")
 
     def test_rejects_stale_or_missing_shared_contracts_checkout(self):
         overrides = self.repo / "offline-check.mk"
@@ -632,17 +643,55 @@ class ReleaseDirectoryStandby(StandbyFixture):
                     self.assertNotEqual(result.returncode, 0, f"{op}/{target}: {result.stdout}{result.stderr}")
                     self.assertIn("base/contracts", result.stderr)
 
-                # 2. Checkout with .git pointing at the verifier pin (or modified file) fails check-deps.
+                # 2. Checkout with .git pointing at a wrong commit fails check-deps.
                 contracts_dir = project / "lib/contracts"
+                git_checkout = self.repo / f"stale-git-{op}" / "lib/contracts"
+                git_checkout.mkdir(parents=True)
+                self.assertEqual(run("git", "init", "-q", cwd=git_checkout).returncode, 0)
+                (git_checkout / "README.md").write_text("wrong pin\n")
+                self.assertEqual(run("git", "add", "README.md", cwd=git_checkout).returncode, 0)
+                self.assertEqual(
+                    run(
+                        "git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "wrong pin", cwd=git_checkout,
+                    ).returncode,
+                    0,
+                )
+                result = self.make(
+                    "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
+                    f"PROJECT_DIR={git_checkout.parent.parent}",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("stale base/contracts checkout", result.stderr)
+
+                # 3. Checkout without .git catches tampered direct and transitive imports.
                 for rel in (
-                    "scripts/universal/MultisigScript.sol",
-                    "scripts/universal/Simulation.sol",
-                    "scripts/universal/Signatures.sol",
-                    "scripts/universal/StateDiff.sol",
-                    "scripts/universal/IGnosisSafe.sol",
                     "interfaces/L1/IOptimismPortal2.sol",
-                    "src/vendor/AddressAliasHelper.sol",
+                    "interfaces/L1/IProxyAdminOwnedBase.sol",
+                    "interfaces/L1/IResourceMetering.sol",
+                    "interfaces/L1/ISuperchainConfig.sol",
+                    "interfaces/L1/ISystemConfig.sol",
+                    "interfaces/L1/proofs/IAnchorStateRegistry.sol",
+                    "interfaces/L1/proofs/IDisputeGame.sol",
+                    "interfaces/L1/proofs/IDisputeGameFactory.sol",
+                    "interfaces/L1/proofs/IInitializable.sol",
+                    "interfaces/legacy/IAddressManager.sol",
+                    "interfaces/universal/ICBMulticall.sol",
+                    "interfaces/universal/IOwnable.sol",
+                    "interfaces/universal/IProxyAdmin.sol",
+                    "interfaces/universal/IReinitializableBase.sol",
+                    "scripts/universal/IGnosisSafe.sol",
+                    "scripts/universal/MultisigScript.sol",
+                    "scripts/universal/Signatures.sol",
+                    "scripts/universal/Simulation.sol",
+                    "scripts/universal/StateDiff.sol",
                     "snapshots/semver-lock.json",
+                    "src/libraries/Bytes.sol",
+                    "src/libraries/Types.sol",
+                    "src/libraries/bridge/LibUDT.sol",
+                    "src/libraries/bridge/Types.sol",
+                    "src/vendor/AddressAliasHelper.sol",
                 ):
                     dst = contracts_dir / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -651,8 +700,7 @@ class ReleaseDirectoryStandby(StandbyFixture):
                         shutil.copy2(src, dst)
                     else:
                         dst.write_text("// placeholder\n")
-                # Tamper with IOptimismPortal2.sol (as happens when lib/contracts is at 8c21f6d0).
-                (contracts_dir / "interfaces/L1/IOptimismPortal2.sol").write_text("// stale pin\n")
+                (contracts_dir / "interfaces/L1/IOptimismPortal2.sol").write_text("// tampered\n")
                 result = self.make(
                     "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
                     f"PROJECT_DIR={project}",
@@ -660,17 +708,41 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("IOptimismPortal2.sol", result.stderr)
 
-                # If real active/evm/lib/contracts is installed at the reviewed pin, check-deps passes.
-                if (ROOT / "active/evm/lib/contracts/interfaces/L1/IOptimismPortal2.sol").is_file():
+                # When real active/evm/lib/contracts is installed, also verify transitive tamper, dirty .git, and pass.
+                real_contracts = ROOT / "active/evm/lib/contracts"
+                if (real_contracts / "interfaces/L1/IOptimismPortal2.sol").is_file():
                     shutil.copy2(
-                        ROOT / "active/evm/lib/contracts/interfaces/L1/IOptimismPortal2.sol",
+                        real_contracts / "interfaces/L1/IOptimismPortal2.sol",
                         contracts_dir / "interfaces/L1/IOptimismPortal2.sol",
+                    )
+                    # Tampering a transitive import (ICBMulticall.sol) is also caught without .git.
+                    (contracts_dir / "interfaces/universal/ICBMulticall.sol").write_text("// tampered\n")
+                    result = self.make(
+                        "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
+                        f"PROJECT_DIR={project}",
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("ICBMulticall.sol", result.stderr)
+                    shutil.copy2(
+                        real_contracts / "interfaces/universal/ICBMulticall.sol",
+                        contracts_dir / "interfaces/universal/ICBMulticall.sol",
                     )
                     result = self.make(
                         "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
                         f"PROJECT_DIR={project}",
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    # If real checkout has .git at the reviewed pin, a dirty tree is rejected.
+                    if (real_contracts / ".git").exists():
+                        dirty_project = self.repo / f"dirty-{op}"
+                        shutil.copytree(real_contracts, dirty_project / "lib/contracts")
+                        (dirty_project / "lib/contracts/untracked.sol").write_text("// dirty\n")
+                        result = self.make(
+                            "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
+                            f"PROJECT_DIR={dirty_project}",
+                        )
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("dirty base/contracts checkout", result.stderr)
 
     def test_prepare_rejects_invalid_inputs_and_record_state_diff(self):
         bad_cases = [
