@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import ast
 import datetime
 import hashlib
 import importlib.util
@@ -11,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import ast
 
 IDENTIFIER = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
 INVOCATION_DIRS = {"config", "records", "signatures"}
@@ -144,6 +144,52 @@ RELEASE_DIRECTORY_CONTRACT_DIGESTS = {
     "src/libraries/bridge/LibUDT.sol": "85ceabfb7af9f5b920e76fe4cb8428785791718c3951b9c471b8c4c62c07e526",
     "src/libraries/bridge/Types.sol": "4eb797c1d00d7422809ff0c1805c9fa8a4482090e58fa7d877880fe3117614e2",
     "src/vendor/AddressAliasHelper.sol": "5e50ac377582ca57313e14676ddb32665726e7f331f6e908158c728655798e2e",
+}
+RELEASE_DIRECTORY_FORGE_STD_COMMIT = "0844d7e1fc5e60d77b68e469bff60265f236c398"
+RELEASE_DIRECTORY_FORGE_STD_DIGESTS = {
+    "src/Base.sol": "76b05dda37981797d3d403f29fc6cad79b46e2fc11da47d649ff13acb69158b2",
+    "src/Script.sol": "cfb5be01f4ddbc037a3502dac3d487d629a4c8b58aa9e2ec48c9fa1b334d96ec",
+    "src/StdChains.sol": "addc8680699ac8815f54f91e731be3b0a1768da5daba822c27e3492807e0a92c",
+    "src/StdCheats.sol": "8ffbcd456929e69a8b9911f39b9a8dca436da1af74527901526d13e57121dc83",
+    "src/StdConstants.sol": "17dfd996881264de1e6af6697a3dc7a56ae8ff0717e4cb4f1685bd7fb3a45147",
+    "src/StdJson.sol": "95c69f1c24a366a2d90e7c301ed61d165ccc42f9ccd6c468e5ede2950712c9fb",
+    "src/StdMath.sol": "fcbc863654bf85df25a3af051491c7bb40fcda83dea1bca58a69e5fe3dd772fa",
+    "src/StdStorage.sol": "c09178fd432f7582d7e9154bf5bafc56404e1aa53c29563e6494cd076f90e15f",
+    "src/StdStyle.sol": "3803f5f2ef9a9a7f07342ee3a0522a615834d13130aeeeb9c1ef0444520fbc17",
+    "src/StdUtils.sol": "5e40cd3d1bac6bb3268a28e9375a4c385a3b92aca109191173af0be9ec6c4de9",
+    "src/Vm.sol": "027e1c5a01c29d296719b07186c93c1636d35c23aa8c8cc3b3d2d0c8ea9f08c9",
+    "src/console.sol": "576b1781bbbf2ab8ca366622689ca989d075286936ca0d7341ce1dee3bb9f389",
+    "src/console2.sol": "62d8ccbd118fec4f99c5e847322d6ca0d7fbe6a0a16e5a26b0590869fcd69357",
+    "src/interfaces/IMulticall3.sol": "890a5b361034daa6006b3ba2275e743cd6197c4d81e3df5732cdce731d3c0868",
+    "src/safeconsole.sol": "fd74d8ed377e1470217cd6dce7699dcbc4e79b3893f17ae2a298c0e7e4418181",
+}
+RELEASE_DIRECTORY_SOLADY_COMMIT = "502cc1ea718e6fa73b380635ee0868b0740595f0"
+RELEASE_DIRECTORY_SOLADY_DIGESTS = {
+    "src/utils/LibSort.sol": "6d288cb72fcc343819bcc9d0e804dac92d7a3c9e641bcac6bf567df746a3bb09",
+}
+RELEASE_DIRECTORY_DEP_SPECS = (
+    ("contracts", "base/contracts", RELEASE_DIRECTORY_CONTRACTS_COMMIT, RELEASE_DIRECTORY_CONTRACT_DIGESTS),
+    ("forge-std", "foundry-rs/forge-std", RELEASE_DIRECTORY_FORGE_STD_COMMIT, RELEASE_DIRECTORY_FORGE_STD_DIGESTS),
+    ("solady", "Vectorized/solady", RELEASE_DIRECTORY_SOLADY_COMMIT, RELEASE_DIRECTORY_SOLADY_DIGESTS),
+)
+RELEASE_DIRECTORY_SOLC_VERSION = "0.8.15"
+RELEASE_DIRECTORY_EXPECTED_EFFECTIVE_CONFIG = {
+    "solc": None,
+    "auto_detect_solc": True,
+    "ffi": False,
+    "offline": False,
+    "src": "src",
+    "script": "script",
+    "out": "out",
+    "libs": ["lib"],
+    "include_paths": [],
+    "allow_paths": [],
+    "auto_detect_remappings": True,
+    "optimizer": True,
+    "optimizer_runs": 200,
+    "via_ir": False,
+    "bytecode_hash": "ipfs",
+    "evm_version": "prague",
 }
 RELEASE_DIRECTORY_CANONICAL_REMAPPINGS = {
     "@base-contracts/": "lib/contracts/",
@@ -288,8 +334,11 @@ def _validate_release_directory_remappings(entries, source_label):
 
 def _check_release_directory_foundry_env_and_config(project):
     for key in sorted(os.environ):
-        if key.startswith("DAPP_") or (
-            key.startswith("FOUNDRY_") and key not in RELEASE_DIRECTORY_SAFE_FOUNDRY_ENV
+        if (
+            key.startswith("DAPP_")
+            or key.startswith("SVM_")
+            or key in ("SOLC", "SOLC_VERSION")
+            or (key.startswith("FOUNDRY_") and key not in RELEASE_DIRECTORY_SAFE_FOUNDRY_ENV)
         ):
             raise ValueError(f"unsupported Foundry environment override for release-directory operation: {key}")
     current = project.resolve()
@@ -303,6 +352,34 @@ def _check_release_directory_foundry_env_and_config(project):
     if config_path.is_symlink() or not config_path.is_file():
         raise ValueError(f"missing canonical foundry.toml at {config_path}")
     profile = _parse_foundry_default_profile(config_path)
+    for compiler_key in ("solc", "solc_version"):
+        if compiler_key in profile:
+            raise ValueError(f"non-canonical {compiler_key} override in {config_path}: {profile[compiler_key]!r}")
+    if profile.get("auto_detect_solc") is not True:
+        raise ValueError(f"non-canonical auto_detect_solc in {config_path}: {profile.get('auto_detect_solc')!r}")
+    if profile.get("ffi", False) is not False:
+        raise ValueError(f"non-canonical ffi in {config_path}: {profile.get('ffi')!r}")
+    if profile.get("offline", False) is not False:
+        raise ValueError(f"non-canonical offline in {config_path}: {profile.get('offline')!r}")
+    if profile.get("src", "src") != "src":
+        raise ValueError(f"non-canonical src in {config_path}: {profile.get('src')!r}")
+    if profile.get("script", "script") != "script":
+        raise ValueError(f"non-canonical script in {config_path}: {profile.get('script')!r}")
+    if profile.get("out", "out") != "out":
+        raise ValueError(f"non-canonical out in {config_path}: {profile.get('out')!r}")
+    if profile.get("optimizer", True) is not True:
+        raise ValueError(f"non-canonical optimizer in {config_path}: {profile.get('optimizer')!r}")
+    if profile.get("optimizer_runs", 200) != 200:
+        raise ValueError(f"non-canonical optimizer_runs in {config_path}: {profile.get('optimizer_runs')!r}")
+    via_ir = profile.get("via_ir", profile.get("via-ir", False))
+    if via_ir is not False:
+        raise ValueError(f"non-canonical via_ir in {config_path}: {via_ir!r}")
+    if profile.get("bytecode_hash", "ipfs") != "ipfs":
+        raise ValueError(f"non-canonical bytecode_hash in {config_path}: {profile.get('bytecode_hash')!r}")
+    if profile.get("evm_version", "prague") != "prague":
+        raise ValueError(f"non-canonical evm_version in {config_path}: {profile.get('evm_version')!r}")
+    if profile.get("auto_detect_remappings", True) is not True:
+        raise ValueError(f"non-canonical auto_detect_remappings in {config_path}: {profile.get('auto_detect_remappings')!r}")
     libs = profile.get("libs", ["lib"])
     if libs != ["lib"]:
         raise ValueError(f"non-canonical libs in {config_path}: {libs}")
@@ -346,23 +423,53 @@ def _parse_foundry_default_profile_fallback(text, config_path):
         if stripped.startswith("[") and stripped.endswith("]"):
             section = stripped[1:-1].strip()
             continue
+        if section is None and re.match(r"""^["']?profile\b""", stripped):
+            raise ValueError(f"unsupported dotted profile key in {config_path}: {stripped}")
         if section == "profile.default":
             body_lines.append(stripped)
     if not body_lines:
         raise ValueError(f"invalid [profile.default] in {config_path}")
-    body = "\n".join(body_lines)
     profile = {}
-    for key in ("libs", "remappings", "include_paths", "allow_paths"):
-        match = re.search(rf"(?m)^{key}\s*=\s*(\[[^\]]*\])", body)
-        if not match:
-            continue
-        try:
-            value = ast.literal_eval(match.group(1))
-        except (SyntaxError, ValueError):
-            raise ValueError(f"invalid {key} in {config_path}") from None
-        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            raise ValueError(f"invalid {key} in {config_path}")
+    idx = 0
+    while idx < len(body_lines):
+        line = body_lines[idx]
+        if "=" not in line:
+            raise ValueError(f"invalid line in [profile.default] of {config_path}: {line}")
+        key, raw_val = [part.strip() for part in line.split("=", 1)]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+            raise ValueError(f"unsupported key syntax in [profile.default] of {config_path}: {key}")
+        if key in profile:
+            raise ValueError(f"duplicate key in [profile.default] of {config_path}: {key}")
+        buf = raw_val
+        bracket_depth = buf.count("[") - buf.count("]")
+        brace_depth = buf.count("{") - buf.count("}")
+        while (bracket_depth > 0 or brace_depth > 0) and idx + 1 < len(body_lines):
+            idx += 1
+            buf += "\n" + body_lines[idx]
+            bracket_depth += body_lines[idx].count("[") - body_lines[idx].count("]")
+            brace_depth += body_lines[idx].count("{") - body_lines[idx].count("}")
+        if bracket_depth != 0 or brace_depth != 0:
+            raise ValueError(f"unterminated value for {key} in {config_path}")
+        if buf == "true":
+            value = True
+        elif buf == "false":
+            value = False
+        elif buf.startswith("[") and "{" not in buf:
+            try:
+                value = ast.literal_eval(buf)
+            except (SyntaxError, ValueError):
+                raise ValueError(f"invalid {key} in {config_path}") from None
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValueError(f"invalid {key} in {config_path}")
+        elif buf.startswith("[") or buf.startswith("{"):
+            value = buf
+        else:
+            try:
+                value = ast.literal_eval(buf)
+            except (SyntaxError, ValueError):
+                raise ValueError(f"invalid {key} in {config_path}") from None
         profile[key] = value
+        idx += 1
     return profile
 
 
@@ -385,41 +492,69 @@ def _parse_foundry_default_profile(config_path):
     return profile
 
 
-def check_release_directory_deps(project):
-    contracts_dir = project / "lib" / "contracts"
-    if not contracts_dir.is_dir():
+def _verify_pinned_dependency(project_root, lib_dir, dir_name, label, expected_commit, digests):
+    dep_dir = lib_dir / dir_name
+    expected_dep_root = project_root / "lib" / dir_name
+    if dep_dir.is_symlink() or not dep_dir.is_dir():
         raise ValueError(
-            f"missing base/contracts checkout at {contracts_dir}; run make TASK_NETWORK=<network> deps"
+            f"missing or symlinked {label} checkout at {dep_dir}; run make TASK_NETWORK=<network> deps"
         )
-    contracts_root = contracts_dir.resolve()
-    if (contracts_dir / ".git").exists():
+    if Path(os.path.realpath(dep_dir)) != expected_dep_root:
+        raise ValueError(
+            f"{label} checkout at {dep_dir} resolves outside pinned lib root {expected_dep_root}; "
+            "run make TASK_NETWORK=<network> deps"
+        )
+    git_meta = dep_dir / ".git"
+    if os.path.lexists(git_meta):
+        if git_meta.is_symlink():
+            raise ValueError(f"symlinked .git metadata not allowed in {dep_dir}")
         try:
-            head = git(contracts_dir, "rev-parse", "HEAD").decode().strip()
-            dirty = git(contracts_dir, "status", "--porcelain").decode().strip()
+            head = git(dep_dir, "rev-parse", "HEAD").decode().strip()
+            dirty = git(dep_dir, "status", "--porcelain").decode().strip()
         except subprocess.CalledProcessError:
-            raise ValueError(f"cannot verify base/contracts git checkout at {contracts_dir}") from None
-        if head != RELEASE_DIRECTORY_CONTRACTS_COMMIT:
+            raise ValueError(f"cannot verify {label} git checkout at {dep_dir}") from None
+        if head != expected_commit:
             raise ValueError(
-                f"stale base/contracts checkout at {contracts_dir}: found {head}, "
-                f"expected reviewed pin {RELEASE_DIRECTORY_CONTRACTS_COMMIT}; run make TASK_NETWORK=<network> deps"
+                f"stale {label} checkout at {dep_dir}: found {head}, "
+                f"expected reviewed pin {expected_commit}; run make TASK_NETWORK=<network> deps"
             )
         if dirty:
             raise ValueError(
-                f"dirty base/contracts checkout at {contracts_dir}; run make TASK_NETWORK=<network> deps"
+                f"dirty {label} checkout at {dep_dir}; run make TASK_NETWORK=<network> deps"
             )
-    for rel, expected_digest in RELEASE_DIRECTORY_CONTRACT_DIGESTS.items():
-        path = contracts_dir / rel
-        if not path.is_file() or not path.resolve().is_relative_to(contracts_root):
+    for rel, expected_digest in digests.items():
+        cursor = dep_dir
+        for part in Path(rel).parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise ValueError(
+                    f"symlink not allowed in {label} dependency {rel} at {cursor}; "
+                    "run make TASK_NETWORK=<network> deps"
+                )
+        path = dep_dir / rel
+        real_path = Path(os.path.realpath(path))
+        if not real_path.is_file() or not real_path.is_relative_to(expected_dep_root) or real_path != expected_dep_root / rel:
             raise ValueError(
-                f"incomplete base/contracts checkout at {contracts_dir}: missing {rel}; "
+                f"incomplete or relocated {label} checkout at {dep_dir}: missing or invalid {rel}; "
                 "run make TASK_NETWORK=<network> deps"
             )
-        actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        actual_digest = hashlib.sha256(real_path.read_bytes()).hexdigest()
         if actual_digest != expected_digest:
             raise ValueError(
-                f"base/contracts file {rel} does not match reviewed pin {RELEASE_DIRECTORY_CONTRACTS_COMMIT}; "
+                f"{label} file {rel} does not match reviewed pin {expected_commit}; "
                 "run make TASK_NETWORK=<network> deps"
             )
+
+
+def check_release_directory_deps(project):
+    project_root = Path(os.path.realpath(project))
+    lib_dir = project / "lib"
+    if lib_dir.is_symlink() or not lib_dir.is_dir() or Path(os.path.realpath(lib_dir)) != project_root / "lib":
+        raise ValueError(
+            f"missing or symlinked lib directory at {lib_dir}; run make TASK_NETWORK=<network> deps"
+        )
+    for dir_name, label, expected_commit, digests in RELEASE_DIRECTORY_DEP_SPECS:
+        _verify_pinned_dependency(project_root, lib_dir, dir_name, label, expected_commit, digests)
     _check_release_directory_foundry_env_and_config(project)
 
 
@@ -464,18 +599,21 @@ def run_release_directory_forge(command, project):
         effective_cfg = json.loads(cfg_proc.stdout)
     except json.JSONDecodeError as error:
         raise ValueError(f"invalid forge config output: {error}") from None
-    if effective_cfg.get("libs") != ["lib"]:
-        raise ValueError(f"non-canonical effective forge libs: {effective_cfg.get('libs')}")
-    for key in ("include_paths", "allow_paths"):
-        if effective_cfg.get(key):
-            raise ValueError(f"non-canonical effective forge {key}: {effective_cfg.get(key)}")
+    for key, expected in RELEASE_DIRECTORY_EXPECTED_EFFECTIVE_CONFIG.items():
+        actual = effective_cfg.get(key)
+        if actual != expected:
+            raise ValueError(
+                f"non-canonical effective forge {key}: {actual!r} (expected {expected!r})"
+            )
     remappings_cmd = [*tokens[:forge_idx + 1], "remappings"]
     proc = subprocess.run(remappings_cmd, cwd=project, capture_output=True, text=True)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise ValueError(f"failed to inspect forge remappings: {detail}")
     _validate_release_directory_remappings(proc.stdout.splitlines(), "forge remappings")
-    return subprocess.call(tokens, cwd=project)
+    forge_env = dict(os.environ)
+    forge_env["FOUNDRY_SOLC_VERSION"] = RELEASE_DIRECTORY_SOLC_VERSION
+    return subprocess.call(tokens, cwd=project, env=forge_env)
 
 def archive(repo, task, network, date):
     identifier(task.name, "task identifier")

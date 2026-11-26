@@ -728,6 +728,10 @@ class ReleaseDirectoryStandby(StandbyFixture):
                         contracts_dir / "interfaces/universal/ICBMulticall.sol",
                     )
                     shutil.copy2(ROOT / "active/evm/foundry.toml", project / "foundry.toml")
+                    for extra_dep in ("forge-std", "solady"):
+                        extra_src = ROOT / "active/evm/lib" / extra_dep / "src"
+                        if extra_src.is_dir():
+                            shutil.copytree(extra_src, project / "lib" / extra_dep / "src")
                     result = self.make(
                         "check-deps", "local", "-f", "Makefile", "-f", str(overrides),
                         f"PROJECT_DIR={project}",
@@ -797,21 +801,10 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 self.assertFalse(marker.exists(), "checked signer replay invoked forge despite stale lib/contracts")
 
     def test_remapping_and_config_overrides_are_refused(self):
-        real_contracts = ROOT / "active/evm/lib/contracts"
-        if not (real_contracts / "interfaces/L1/IOptimismPortal2.sol").is_file():
-            self.skipTest("requires installed active/evm/lib/contracts")
         overrides = self.repo / "offline-remap.mk"
         overrides.write_text("bootstrap-mise: ; @true\n")
-        # Build a clean project mirror pointing at the real reviewed libs (contracts + forge-std + solady).
-        project = self.repo / "active/evm"
-        if (project / "lib").exists():
-            shutil.rmtree(project / "lib")
-        (project / "lib").mkdir(parents=True, exist_ok=True)
-        for dep in ("contracts", "forge-std", "solady", "lib-keccak"):
-            src = ROOT / "active/evm/lib" / dep
-            if src.exists():
-                os.symlink(src, project / "lib" / dep)
-        shutil.copy2(ROOT / "active/evm/foundry.toml", project / "foundry.toml")
+        # Build a clean non-symlinked project mirror with the real reviewed libs (contracts + forge-std + solady).
+        project = self._copy_clean_pinned_project("active/evm")
         # Shadow directory with a redirected AddressAliasHelper.sol.
         shadow = self.repo / "shadow-contracts/src/vendor"
         shadow.mkdir(parents=True)
@@ -903,16 +896,237 @@ class ReleaseDirectoryStandby(StandbyFixture):
             cwd=project, env=self.env,
         )
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-        # 6. Python 3.9/3.10 fallback foundry.toml parser (when tomllib is unavailable) parses canonical config and rejects edits.
+        # 6. Python 3.9/3.10 fallback foundry.toml parser (when tomllib is unavailable) parses canonical config and catches edits.
         import importlib.util
         spec = importlib.util.spec_from_file_location("standby_task_mod", self.repo / "scripts/standby-task.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         parsed = mod._parse_foundry_default_profile_fallback(orig_toml, project / "foundry.toml")
         self.assertEqual(parsed["libs"], ["lib"])
+        self.assertIs(parsed["auto_detect_solc"], True)
         self.assertIn("@base-contracts/=lib/contracts/", parsed["remappings"])
         bad_toml = orig_toml.replace("libs = ['lib']", "libs = ['other']")
         self.assertEqual(mod._parse_foundry_default_profile_fallback(bad_toml, project / "foundry.toml")["libs"], ["other"])
+        solc_toml = orig_toml.replace("auto_detect_solc = true", 'auto_detect_solc = true\nsolc = "/tmp/fake-solc"')
+        self.assertEqual(mod._parse_foundry_default_profile_fallback(solc_toml, project / "foundry.toml")["solc"], "/tmp/fake-solc")
+        with self.assertRaises(ValueError):
+            mod._parse_foundry_default_profile_fallback('profile.default.solc = "/tmp/fake"\n' + orig_toml, project / "foundry.toml")
+        with self.assertRaises(ValueError):
+            mod._parse_foundry_default_profile_fallback(orig_toml.replace("libs = ['lib']", '"libs" = ["other"]'), project / "foundry.toml")
+
+    def _copy_clean_pinned_project(self, name):
+        real_lib = ROOT / "active/evm/lib"
+        required_roots = (
+            real_lib / "contracts/interfaces/L1/IOptimismPortal2.sol",
+            real_lib / "forge-std/src/Script.sol",
+            real_lib / "solady/src/utils/LibSort.sol",
+        )
+        if not all(path.is_file() for path in required_roots):
+            self.skipTest("requires installed active/evm/lib dependencies")
+        project = self.repo / name
+        if project.exists():
+            shutil.rmtree(project)
+        (project / "lib").mkdir(parents=True, exist_ok=True)
+        ignore_git = shutil.ignore_patterns(".git", "out", "cache", "broadcast", "test")
+        for dep in ("contracts", "forge-std", "solady"):
+            src_dep = real_lib / dep
+            dst_dep = project / "lib" / dep
+            if dep == "contracts":
+                for subdir in ("interfaces", "scripts/universal", "snapshots", "src/libraries", "src/vendor"):
+                    src_sub = src_dep / subdir
+                    if src_sub.is_dir():
+                        shutil.copytree(src_sub, dst_dep / subdir, ignore=ignore_git)
+            else:
+                shutil.copytree(src_dep / "src", dst_dep / "src", ignore=ignore_git)
+        shutil.copy2(ROOT / "active/evm/foundry.toml", project / "foundry.toml")
+        return project
+
+    def test_substitute_compiler_and_config_overrides_are_refused(self):
+        project = self._copy_clean_pinned_project("compiler-check")
+        forge_bin = run("mise", "-C", str(ROOT), "which", "forge", cwd=ROOT, env=self.env).stdout.strip()
+        compiler_marker = self.repo / "substitute-solc-ran"
+        fake_solc = self.repo / "fake-solc.sh"
+        fake_solc.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{compiler_marker}"\n'
+            'if [ "$1" = "--version" ]; then\n'
+            '  echo "solc, the solidity compiler commandline interface"\n'
+            '  echo "Version: 0.8.15+commit.e14f2714.Linux.g++"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        )
+        fake_solc.chmod(0o755)
+        orig_toml = (project / "foundry.toml").read_text()
+        for op, script_name in (
+            ("release-directory-register", "ReleaseDirectoryRegister.s.sol"),
+            ("release-directory-disable", "ReleaseDirectoryDisable.s.sol"),
+        ):
+            with self.subTest(op=op):
+                self._setup_op(op)
+                if compiler_marker.exists():
+                    compiler_marker.unlink()
+                # 1. Local foundry.toml solc override must be refused before Forge invokes it.
+                (project / "foundry.toml").write_text(
+                    orig_toml.replace("auto_detect_solc = true", f'auto_detect_solc = true\nsolc = "{fake_solc}"')
+                )
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertFalse(compiler_marker.exists(), "wrapper let Forge invoke substitute solc from foundry.toml")
+                    self.assertIn("solc", res.stderr.lower())
+                finally:
+                    (project / "foundry.toml").write_text(orig_toml)
+                # 2. solc_version, auto_detect_solc=false, and ffi=true overrides in foundry.toml are refused.
+                for snippet, expected_err in (
+                    ('solc_version = "0.8.30"', "solc"),
+                    ("auto_detect_solc = false", "auto_detect_solc"),
+                    ("ffi = true", "ffi"),
+                ):
+                    patched = orig_toml.replace("auto_detect_solc = true", snippet) if "auto_detect_solc" in snippet else orig_toml.replace("auto_detect_solc = true", f"auto_detect_solc = true\n{snippet}")
+                    (project / "foundry.toml").write_text(patched)
+                    try:
+                        res = run(
+                            "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                            forge_bin, "build", str(self.task / "script" / script_name),
+                            cwd=project, env=self.env,
+                        )
+                        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                        self.assertIn(expected_err, res.stderr.lower())
+                    finally:
+                        (project / "foundry.toml").write_text(orig_toml)
+                # 3. FOUNDRY_SOLC_VERSION env override and --use CLI flag are refused.
+                bad_env = dict(self.env, FOUNDRY_SOLC_VERSION="0.8.30")
+                env_res = run(
+                    "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                    forge_bin, "build", str(self.task / "script" / script_name),
+                    cwd=project, env=bad_env,
+                )
+                self.assertNotEqual(env_res.returncode, 0, env_res.stdout + env_res.stderr)
+                self.assertIn("FOUNDRY_SOLC_VERSION", env_res.stderr)
+                use_res = run(
+                    "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                    forge_bin, "build", "--use", "0.8.30", str(self.task / "script" / script_name),
+                    cwd=project, env=self.env,
+                )
+                self.assertNotEqual(use_res.returncode, 0, use_res.stdout + use_res.stderr)
+                self.assertIn("--use", use_res.stderr)
+                # 4. Canonical config compiles cleanly with pinned Solc 0.8.15.
+                ok = run(
+                    "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                    forge_bin, "build", str(self.task / "script" / script_name),
+                    cwd=project, env=self.env,
+                )
+                self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+                contract_name = script_name[:-6]
+                artifact = json.loads((project / "out" / script_name / f"{contract_name}.json").read_text())
+                compiler_version = json.loads(artifact["rawMetadata"])["compiler"]["version"]
+                self.assertTrue(compiler_version.startswith("0.8.15+"), compiler_version)
+
+    def test_symlinked_or_modified_forge_std_and_solady_are_refused(self):
+        project = self._copy_clean_pinned_project("dep-closure-check")
+        forge_bin = run("mise", "-C", str(ROOT), "which", "forge", cwd=ROOT, env=self.env).stdout.strip()
+        # Prepare an external copy of forge-std with a harmless marker in src/Script.sol.
+        ext_forge_std_mod = self.repo / "ext-forge-std-mod"
+        shutil.copytree(project / "lib/forge-std", ext_forge_std_mod)
+        script_sol = ext_forge_std_mod / "src/Script.sol"
+        script_sol.write_text(script_sol.read_text() + "\n// harmless marker\n")
+        ext_forge_std_clean = self.repo / "ext-forge-std-clean"
+        shutil.copytree(project / "lib/forge-std", ext_forge_std_clean)
+        backup_forge_std = self.repo / "backup-forge-std"
+        shutil.copytree(project / "lib/forge-std", backup_forge_std)
+        for op, script_name in (
+            ("release-directory-register", "ReleaseDirectoryRegister.s.sol"),
+            ("release-directory-disable", "ReleaseDirectoryDisable.s.sol"),
+        ):
+            with self.subTest(op=op):
+                self._setup_op(op)
+                # 1. Symlinked lib/forge-std pointing to a modified Script.sol must be refused.
+                shutil.rmtree(project / "lib/forge-std")
+                os.symlink(ext_forge_std_mod, project / "lib/forge-std")
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, "symlinked modified forge-std compiled through wrapper")
+                finally:
+                    (project / "lib/forge-std").unlink()
+                    shutil.copytree(backup_forge_std, project / "lib/forge-std")
+                # 2. Even an unmodified symlink leaving project/lib/forge-std must be refused.
+                shutil.rmtree(project / "lib/forge-std")
+                os.symlink(ext_forge_std_clean, project / "lib/forge-std")
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, "symlinked forge-std outside pin was accepted")
+                finally:
+                    (project / "lib/forge-std").unlink()
+                    shutil.copytree(backup_forge_std, project / "lib/forge-std")
+                # 3. Single-file symlink inside lib/forge-std/src/Script.sol escaping pin is refused.
+                (project / "lib/forge-std/src/Script.sol").unlink()
+                os.symlink(ext_forge_std_clean / "src/Script.sol", project / "lib/forge-std/src/Script.sol")
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, "symlinked Script.sol outside pin was accepted")
+                finally:
+                    (project / "lib/forge-std/src/Script.sol").unlink()
+                    shutil.copy2(backup_forge_std / "src/Script.sol", project / "lib/forge-std/src/Script.sol")
+                # 4. In-place modified lib/forge-std/src/Script.sol is refused by digest manifest.
+                orig_script = (project / "lib/forge-std/src/Script.sol").read_text()
+                (project / "lib/forge-std/src/Script.sol").write_text(orig_script + "\n// tampered\n")
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn("Script.sol", res.stderr)
+                finally:
+                    (project / "lib/forge-std/src/Script.sol").write_text(orig_script)
+                # 5. In-place modified lib/solady/src/utils/LibSort.sol is refused by digest manifest.
+                libsort = project / "lib/solady/src/utils/LibSort.sol"
+                orig_libsort = libsort.read_text()
+                libsort.write_text(orig_libsort + "\n// tampered\n")
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn("LibSort.sol", res.stderr)
+                finally:
+                    libsort.write_text(orig_libsort)
+                # 6. Symlinked lib/contracts escaping pin is also refused.
+                ext_contracts = self.repo / f"ext-contracts-{op}"
+                if ext_contracts.exists():
+                    shutil.rmtree(ext_contracts)
+                shutil.move(str(project / "lib/contracts"), str(ext_contracts))
+                os.symlink(ext_contracts, project / "lib/contracts")
+                try:
+                    res = run(
+                        "python3", str(self.repo / "scripts/standby-task.py"), "run-release-directory-forge", "--",
+                        forge_bin, "build", str(self.task / "script" / script_name),
+                        cwd=project, env=self.env,
+                    )
+                    self.assertNotEqual(res.returncode, 0, "symlinked lib/contracts outside pin was accepted")
+                finally:
+                    (project / "lib/contracts").unlink()
+                    shutil.move(str(ext_contracts), str(project / "lib/contracts"))
 
     def test_prepare_rejects_invalid_inputs_and_record_state_diff(self):
         bad_cases = [
