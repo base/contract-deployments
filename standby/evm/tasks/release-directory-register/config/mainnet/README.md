@@ -2,7 +2,7 @@
 
 Status: READY TO SIGN
 
-**Do not sign until the facilitator has generated and reviewed `base-signer.json`, passed `check-validations`, and confirmed Safe nonce 108 is still current.**
+The [Base Signer validation](validations/base-signer.json) is included. Before signing, confirm the Ethereum Incident Safe nonce is still `108`; stop if it has changed.
 
 Ethereum mainnet: the Incident Multisig (`0x14536667Cd30e52C0b458BaACcB9faDA7046E056`, 3-of-12) makes a single zero-value call to the Base OptimismPortal. Its alias (`0x25646667cD30e52c0b458bAAcCB9fAdA7046f167`) registers Settlement on Base mainnet (`L2_CHAIN_ID=8453`).
 
