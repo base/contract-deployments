@@ -5,7 +5,7 @@
   "networks": {
     "mainnet": {
       "step": "validation",
-      "pr": null,
+      "pr": "https://github.com/base/contract-deployments/pull/833",
       "blocksec_ticket": null,
       "signatures": {
         "base-signer": {
@@ -16,5 +16,5 @@
       "executed_tx": null
     }
   },
-  "last_updated": "2026-12-04T21:43:00Z"
+  "last_updated": "2026-12-04T21:55:20Z"
 }
