@@ -67,6 +67,28 @@ describe('standby invocations in the pinned signer', () => {
     expect((await response.json()).configOptions.map((option: { fileName: string }) => option.fileName).sort()).toEqual(['base-signer', 'security-council-signer']);
   });
 
+  it('does not discover canonical release-directory operations without an invocation and loads base-signer once present', async () => {
+    for (const id of ['release-directory-register', 'release-directory-disable']) {
+      const source = path.join(process.env.SOURCE_ROOT!, 'standby/evm/tasks', id);
+      expect(fs.existsSync(source)).toBe(true);
+      fs.cpSync(source, path.join(root, 'standby/evm/tasks', id), { recursive: true });
+    }
+    expect(getUpgradeOptions(NetworkType.Mainnet)).toEqual([]);
+    expect(getUpgradeOptions(NetworkType.Sepolia)).toEqual([]);
+    for (const id of ['release-directory-register', 'release-directory-disable']) {
+      invocation('standby', id);
+    }
+    expect(getUpgradeOptions(NetworkType.Mainnet).map(task => task.id).sort()).toEqual([
+      'release-directory-disable',
+      'release-directory-register',
+    ]);
+    for (const id of ['release-directory-register', 'release-directory-disable']) {
+      const response = await GET(new NextRequest(`http://localhost/api/upgrade-config?network=mainnet&upgradeId=${id}`));
+      expect(response.status).toBe(200);
+      expect((await response.json()).configOptions.map((option: { fileName: string }) => option.fileName)).toEqual(['base-signer']);
+    }
+  });
+
   it('discovers standby only once JSON validations exist and keeps active and legacy behavior', () => {
     invocation('active', activeId);
     const task = invocation('standby', standbyId, false);

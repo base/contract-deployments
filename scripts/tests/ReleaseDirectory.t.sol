@@ -212,6 +212,78 @@ contract ReleaseDirectoryTemplatesTest is Test {
         vm.setEnv("SAFE_NONCE", "");
     }
 
+    function test_exportValidationFixture() public {
+        if (!vm.envOr("EXPORT_VALIDATION_FIXTURE", false)) {
+            vm.skip(true);
+            return;
+        }
+        bool isDisable = keccak256(bytes(vm.envString("FIXTURE_RELEASE_DIRECTORY_OP"))) == keccak256(bytes("disable"));
+        address configuredSafe = vm.envAddress("FIXTURE_INCIDENT_MULTISIG");
+        address configuredPortal = vm.envAddress("FIXTURE_OPTIMISM_PORTAL");
+        uint256 configuredL2Chain = vm.envUint("FIXTURE_L2_CHAIN_ID");
+        address configuredDirectory = vm.envAddress("FIXTURE_RELEASE_DIRECTORY");
+        address configuredTarget = vm.envAddress("FIXTURE_RELEASE_TARGET");
+        address expectedAlias = AddressAliasHelper.applyL1ToL2Alias(configuredSafe);
+
+        vm.etch(configuredSafe, address(new SimulationSafe()).code);
+        vm.etch(configuredPortal, address(portal).code);
+        vm.etch(configuredDirectory, address(directory).code);
+        MockReleaseDirectory(configuredDirectory).setOwner(expectedAlias);
+        vm.etch(configuredTarget, hex"600160005260206000f3");
+
+        vm.setEnv("INCIDENT_MULTISIG", vm.toString(configuredSafe));
+        vm.setEnv("OPTIMISM_PORTAL", vm.toString(configuredPortal));
+        vm.setEnv("L2_RPC_URL", "http://127.0.0.1:8545");
+        vm.setEnv("L2_CHAIN_ID", vm.toString(configuredL2Chain));
+        vm.setEnv("RELEASE_DIRECTORY", vm.toString(configuredDirectory));
+        vm.setEnv("RELEASE_TARGET", vm.toString(configuredTarget));
+        vm.setEnv("SAFE_NONCE", "");
+
+        MultisigScript.Call[] memory calls;
+        address ownerSafe;
+        if (isDisable) {
+            vm.chainId(configuredL2Chain);
+            vm.prank(expectedAlias);
+            MockReleaseDirectory(configuredDirectory)
+                .register(
+                    MockReleaseDirectory.Release({
+                        chainId: configuredL2Chain,
+                        target: configuredTarget,
+                        runtimeCodeHash: configuredTarget.codehash,
+                        activationTime: NOW_TS + ACTIVATION_DELAY + 3600,
+                        enabled: true
+                    })
+                );
+            vm.chainId(L1_CHAIN);
+
+            DisableHarness script = new DisableHarness();
+            calls = script.calls();
+            ownerSafe = script.safe();
+            vm.prank(vm.envOr("FIXTURE_SENDER", address(this)));
+            script.sign(new address[](0));
+            assertFalse(MockReleaseDirectory(configuredDirectory).releaseOf(configuredTarget).enabled);
+        } else {
+            vm.setEnv("RELEASE_RUNTIME_CODE_HASH", vm.toString(vm.envBytes32("FIXTURE_RELEASE_RUNTIME_CODE_HASH")));
+            vm.setEnv("ACTIVATION_TIME", vm.toString(vm.envUint("FIXTURE_ACTIVATION_TIME")));
+
+            RegisterHarness script = new RegisterHarness();
+            calls = script.calls();
+            ownerSafe = script.safe();
+            vm.prank(vm.envOr("FIXTURE_SENDER", address(this)));
+            script.sign(new address[](0));
+            assertTrue(MockReleaseDirectory(configuredDirectory).releaseOf(configuredTarget).enabled);
+        }
+
+        assertEq(calls.length, 1);
+        string memory json = vm.serializeBytes("call", "calldata", calls[0].data);
+        json = vm.serializeAddress("call", "target", calls[0].target);
+        json = vm.serializeAddress("call", "safe", ownerSafe);
+        json = vm.serializeUint("call", "count", calls.length);
+        json = vm.serializeUint("call", "operation", uint256(calls[0].operation));
+        json = vm.serializeUint("call", "value", calls[0].value);
+        vm.writeJson(json, "validation-fixture.json");
+    }
+
     // -------------------------------------------------------------------------
     // Exact function selectors, args, and L1->L2 deposit/aliasing path
     // -------------------------------------------------------------------------

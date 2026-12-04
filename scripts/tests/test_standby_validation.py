@@ -134,3 +134,87 @@ class StandbyValidation(StandbyFixture):
         self.assertGreater(len(deployed["aggregateVerifierConstructorArgs"]), 2)
         self.assertEqual({name: data for name, data in self.snapshot().items() if not name.startswith("config/")}, canonical)
         self.assertFalse((self.repo / "active/evm/records").exists())
+
+    def test_release_directory_register_and_disable_validations(self):
+        incident_safe = "0x14536667Cd30e52C0b458BaACcB9faDA7046E056"
+        portal = "0x0000000000000000000000000000000000001234"
+        directory = "0x0000000000000000000000000000000000003333"
+        target = "0x0000000000000000000000000000000000004444"
+        runtime_code_hash = "0xc1d5b4ce3e2a6227293fccce2904121c8647bbe16c1216340b851bf12d12560e"
+        activation_time = "1800176400"
+        l2_chain_id = "8453"
+        network_env = self.repo / "config/local.env"
+        l1_rpc = next(line.split("=", 1)[1] for line in network_env.read_text().splitlines() if line.startswith("L1_RPC_URL="))
+        network_env.write_text(
+            network_env.read_text()
+            + f"L2_RPC_URL={l1_rpc}\nL2_CHAIN_ID={l2_chain_id}\n"
+            + f"export INCIDENT_MULTISIG={incident_safe}\nexport OPTIMISM_PORTAL={portal}\n"
+        )
+        cases = (
+            (
+                "release-directory-register",
+                (
+                    "BASE_CONTRACTS_COMMIT=385f21a41f277d287db92fffe88dca41299162ea\n"
+                    f"RELEASE_DIRECTORY={directory}\n"
+                    f"RELEASE_TARGET={target}\n"
+                    f"RELEASE_RUNTIME_CODE_HASH={runtime_code_hash}\n"
+                    f"ACTIVATION_TIME={activation_time}\n"
+                ),
+                250000,
+                ("register((uint256,address,bytes32,uint64,bool))", f"({l2_chain_id},{target},{runtime_code_hash},{activation_time},true)"),
+            ),
+            (
+                "release-directory-disable",
+                (
+                    "BASE_CONTRACTS_COMMIT=385f21a41f277d287db92fffe88dca41299162ea\n"
+                    f"RELEASE_DIRECTORY={directory}\n"
+                    f"RELEASE_TARGET={target}\n"
+                ),
+                150000,
+                ("disable(address)", target),
+            ),
+        )
+        for op, env_text, gas_limit, inner_args in cases:
+            with self.subTest(op=op):
+                self.task = self.repo / "standby/evm/tasks" / op
+                copy_canonical_task(ROOT / "standby/evm/tasks" / op, self.task)
+                self.config = self.task / "config/local"
+                self.config.mkdir(parents=True)
+                (self.config / ".env").write_text(env_text)
+                (self.config / "README.md").write_text(f"# Fixture {op}\n\nStatus: READY TO SIGN\n")
+                canonical = {name: data for name, data in self.snapshot().items() if not name.startswith("config/")}
+                result = self.make("prepare", "local", *self.options)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                result = self.make("gen-validation-cb", "local", *self.options)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                validation = json.loads((self.config / "validations/base-signer.json").read_text())
+                call = json.loads((self.config / "validations/.call-fixture.json").read_text())
+                inner_calldata = run("mise", "-C", str(ROOT), "exec", "--", "cast", "calldata", *inner_args, cwd=ROOT)
+                self.assertEqual(inner_calldata.returncode, 0, inner_calldata.stderr)
+                expected = run(
+                    "mise", "-C", str(ROOT), "exec", "--", "cast", "calldata",
+                    "depositTransaction(address,uint256,uint64,bool,bytes)",
+                    directory, "0", str(gas_limit), "false", inner_calldata.stdout.strip(), cwd=ROOT,
+                )
+                self.assertEqual(expected.returncode, 0, expected.stderr)
+                self.assertEqual(call["calldata"], expected.stdout.strip())
+                self.assertEqual(call["target"].lower(), portal.lower())
+                self.assertEqual((call["count"], call["operation"], call["value"]), (1, 0, 0))
+                self.assertEqual(call["safe"].lower(), incident_safe.lower())
+                self.assertEqual(validation["expectedDomainAndMessageHashes"]["address"].lower(), incident_safe.lower())
+                self.assertEqual([entry["address"].lower() for entry in validation["stateOverrides"]], [incident_safe.lower()])
+                self.assertTrue(any(entry["address"].lower() == portal.lower() for entry in validation["stateChanges"]))
+                self.assertTrue(validation["skipTaskOriginValidation"])
+                self.assertIn("taskInputs", validation)
+                tokens = shlex.split(validation["cmd"])
+                self.assertEqual(tokens[tokens.index("--sig") + 1:tokens.index("--sig") + 3], ["sign(address[])", "[]"])
+                self.assertIn(f"RELEASE_DIRECTORY={directory}", tokens)
+                self.assertIn(f"RELEASE_TARGET={target}", tokens)
+                self.assertNotIn("run-release-directory-forge", validation["cmd"])
+                self.assertNotIn("FOUNDRY_CONFIG", validation["cmd"])
+                self.assertFalse(any(Path(token.split("=", 1)[-1]).is_absolute() for token in tokens))
+                result = self.make("sign-task", "local", *self.options)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((self.repo / "opened").read_text(), "opened")
+                self.assertEqual({name: data for name, data in self.snapshot().items() if not name.startswith("config/")}, canonical)
+                self.assertFalse((self.repo / "active/evm/records").exists())

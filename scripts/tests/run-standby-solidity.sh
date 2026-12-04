@@ -42,6 +42,9 @@ if [ "$operation" = "release-directory" ]; then
     for op in release-directory-register release-directory-disable; do
         cp "$root/standby/evm/tasks/$op/script"/*.sol "$fixture/script/"
     done
+    if [ -n "${STANDBY_SCRIPT_SOURCE:-}" ]; then
+        cp "$STANDBY_SCRIPT_SOURCE" "$fixture/script/"
+    fi
 else
     source=${STANDBY_SCRIPT_SOURCE:-$root/standby/evm/tasks/$operation/script}
     if [ -d "$source" ]; then
