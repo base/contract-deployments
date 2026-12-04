@@ -493,5 +493,191 @@ class VerifierArtifacts(StandbyFixture):
                 self.assertFalse(list(project.glob(".verifier-foundry-*")))
 
 
+class ReleaseDirectoryStandby(StandbyFixture):
+    REVIEWED_PIN = "385f21a41f277d287db92fffe88dca41299162ea"
+    VERIFIER_PIN = "8c21f6d08a36b4059ae2bb8938f1e7e758a0e962"
+    OPERATIONS = {
+        "release-directory-register": (
+            "check-release-directory-register",
+            {
+                "BASE_CONTRACTS_COMMIT": REVIEWED_PIN,
+                "RELEASE_DIRECTORY": "0x" + "11" * 20,
+                "RELEASE_TARGET": "0x" + "22" * 20,
+                "RELEASE_RUNTIME_CODE_HASH": "0x" + "33" * 32,
+                "ACTIVATION_TIME": "1800172800",
+            },
+        ),
+        "release-directory-disable": (
+            "check-release-directory-disable",
+            {
+                "BASE_CONTRACTS_COMMIT": REVIEWED_PIN,
+                "RELEASE_DIRECTORY": "0x" + "11" * 20,
+                "RELEASE_TARGET": "0x" + "22" * 20,
+            },
+        ),
+    }
+
+    def setUp(self):
+        super().setUp()
+        network_env = self.repo / "config/local.env"
+        network_env.write_text(
+            "L1_RPC_URL=http://127.0.0.1:1\n"
+            "L2_RPC_URL=http://127.0.0.1:2\n"
+            "L1_CHAIN_ID=1\n"
+            "L2_CHAIN_ID=8453\n"
+            "LEDGER_ACCOUNT=0\n"
+            "export INCIDENT_MULTISIG=0x14536667Cd30e52C0b458BaACcB9faDA7046E056\n"
+            "export OPTIMISM_PORTAL=0x49048044D57e1C92A77f79988d21Fa8fAF74E97e\n"
+        )
+
+    def _setup_op(self, op, extra_env=None):
+        source = ROOT / "standby/evm/tasks" / op
+        self.assertTrue(source.is_dir(), f"canonical standby operation missing: {op}")
+        self.task = self.repo / "standby/evm/tasks" / op
+        if self.task.exists():
+            shutil.rmtree(self.task)
+        copy_canonical_task(source, self.task)
+        self.config = self.task / "config/local"
+        self.config.mkdir(parents=True)
+        _, values = self.OPERATIONS[op]
+        merged = dict(values)
+        if extra_env:
+            merged.update(extra_env)
+        (self.config / ".env").write_text("".join(f"{k}={v}\n" for k, v in merged.items()))
+        (self.config / "README.md").write_text(f"# Fixture {op}\n\nStatus: READY TO SIGN\n")
+
+    def test_canonical_directories_have_no_invocation_data(self):
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                task = ROOT / "standby/evm/tasks" / op
+                self.assertTrue(task.is_dir(), f"missing standby op {op}")
+                self.assertTrue((task / "Makefile").is_file())
+                self.assertTrue((task / "README.md").is_file())
+                self.assertTrue((task / "FACILITATOR.md").is_file())
+                self.assertTrue(all(not (task / name).exists() for name in INVOCATION_DIRS))
+                self.assertFalse(any(p.suffix == ".json" or p.name == ".env" for p in task.rglob("*")))
+
+    def test_every_command_requires_command_line_network(self):
+        self.env["TASK_NETWORK"] = "local"
+        for op in self.OPERATIONS:
+            self._setup_op(op)
+            for target in ("prepare", "deps", "build", "validate", "gen-validation-cb", "execute", "verify", "archive-task"):
+                with self.subTest(op=op, target=target):
+                    result = self.make(target, None)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("command line", result.stderr)
+
+    def test_prepare_accepts_valid_inputs_and_optional_safe_nonce(self):
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                self._setup_op(op)
+                result = self.make("prepare", "local")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self._setup_op(op, {"SAFE_NONCE": "42"})
+                result = self.make("prepare", "local")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rejects_alternate_contracts_pin_without_touching_lib(self):
+        overrides = self.repo / "offline.mk"
+        overrides.write_text("bootstrap-mise install-eip712sign: ; @true\n")
+        stub = self.repo / "offline-install.sh"
+        stub.write_text("#!/bin/sh\nmkdir -p lib\nprintf 'overwritten\\n' > lib/installed\n")
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                self._setup_op(op, {"BASE_CONTRACTS_COMMIT": self.VERIFIER_PIN})
+                result = self.make("prepare", "local")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
+
+                project = self.repo / f"project-{op}"
+                lib = project / "lib"
+                lib.mkdir(parents=True)
+                sentinel = lib / "existing"
+                sentinel.write_bytes(b"shared dependency\n")
+                for jobs in ("-j1", "-j4"):
+                    result = self.make(
+                        "deps", "local", jobs, "-f", "Makefile", "-f", str(overrides),
+                        f"PROJECT_DIR={project}", f"MISE_EXEC=sh {stub}", f"GOPATH={self.repo / 'gopath'}",
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
+                    self.assertEqual(list(lib.iterdir()), [sentinel])
+                    self.assertEqual(sentinel.read_bytes(), b"shared dependency\n")
+                # Also reject a command-line Make override even when config/<network>/.env has the reviewed pin.
+                self._setup_op(op)
+                result = self.make(
+                    "deps", "local", "-f", "Makefile", "-f", str(overrides),
+                    f"PROJECT_DIR={project}", f"MISE_EXEC=sh {stub}", f"GOPATH={self.repo / 'gopath'}",
+                    f"BASE_CONTRACTS_COMMIT={self.VERIFIER_PIN}",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("unsupported BASE_CONTRACTS_COMMIT", result.stderr)
+                self.assertEqual(list(lib.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_bytes(), b"shared dependency\n")
+
+    def test_prepare_rejects_invalid_inputs_and_record_state_diff(self):
+        bad_cases = [
+            ("release-directory-register", {"BASE_CONTRACTS_COMMIT": self.VERIFIER_PIN}, "unsupported BASE_CONTRACTS_COMMIT"),
+            ("release-directory-register", {"RELEASE_DIRECTORY": "0x" + "00" * 20}, "RELEASE_DIRECTORY"),
+            ("release-directory-register", {"RELEASE_TARGET": "0x" + "00" * 20}, "RELEASE_TARGET"),
+            ("release-directory-register", {"RELEASE_RUNTIME_CODE_HASH": "0x" + "00" * 32}, "RELEASE_RUNTIME_CODE_HASH"),
+            ("release-directory-register", {"ACTIVATION_TIME": "0"}, "ACTIVATION_TIME"),
+            ("release-directory-register", {"ACTIVATION_TIME": str(2**64)}, "ACTIVATION_TIME"),
+            ("release-directory-register", {"SAFE_NONCE": "-1"}, "SAFE_NONCE"),
+            ("release-directory-register", {"RECORD_STATE_DIFF": "true"}, "injected by the signer tool"),
+            ("release-directory-register", {"UNEXPECTED_KEY": "1"}, "unexpected task inputs"),
+            ("release-directory-disable", {"BASE_CONTRACTS_COMMIT": self.VERIFIER_PIN}, "unsupported BASE_CONTRACTS_COMMIT"),
+            ("release-directory-disable", {"RELEASE_TARGET": "0x1234"}, "RELEASE_TARGET"),
+        ]
+        for op, overrides, expected in bad_cases:
+            with self.subTest(op=op, overrides=overrides):
+                self._setup_op(op, overrides)
+                result = self.make("prepare", "local")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(expected, result.stderr)
+
+    def test_gen_validation_skips_origin_and_archive_is_lossless(self):
+        for op in self.OPERATIONS:
+            with self.subTest(op=op):
+                source = ROOT / "standby/evm/tasks" / op
+                self.task = self.repo / "standby/evm/tasks" / op
+                if self.task.exists():
+                    shutil.rmtree(self.task)
+                copy_canonical_task(source, self.task)
+                result = run("git", "add", ".", cwd=self.repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = run(
+                    "git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", f"canonical {op}", cwd=self.repo,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.repo)
+                self._setup_op(op)
+                result = self.make(
+                    "gen-validation-cb", "local", "-n",
+                    "CB_SENDER=0x0000000000000000000000000000000000009999",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("standby-task.py skip-origin", result.stdout)
+                self.assertIn("base-signer.json", result.stdout)
+                self.assertIn("mise exec -- forge script", result.stdout)
+                self.assertNotIn("run-release-directory-forge", result.stdout)
+                exec_dry = self.make("execute", "local", "-n", "SIGNATURES=0x1234")
+                self.assertEqual(exec_dry.returncode, 0, exec_dry.stdout + exec_dry.stderr)
+                self.assertIn('--sig "run(bytes)" 0x1234', exec_dry.stdout)
+                self.assertNotIn("run-release-directory-forge", exec_dry.stdout)
+                self.finalize()
+                before = self.snapshot()
+                result = self.make("archive-task", "local", "TASK_DATE=2026-11-24")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                archived = self.repo / f"archive/evm/2026-11-24-{op}"
+                self.assertEqual(
+                    self.snapshot(),
+                    {name: data for name, data in before.items() if name.split("/")[0] not in INVOCATION_DIRS},
+                )
+                for name, data in before.items():
+                    self.assertEqual((archived / name).read_bytes(), data, name)
+
 if __name__ == "__main__":
     unittest.main()

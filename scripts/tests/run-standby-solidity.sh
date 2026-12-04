@@ -25,6 +25,10 @@ case "$operation" in
             dependencies="$fixture/lib"
         fi
         ;;
+    release-directory)
+        dependencies="$root/active/evm/lib"
+        test=ReleaseDirectory.t.sol
+        ;;
     *) echo "unsupported standby fixture operation: $operation" >&2; exit 1 ;;
 esac
 if [ "$dependencies" != "$fixture/lib" ]; then
@@ -34,11 +38,20 @@ if [ "$dependencies" != "$fixture/lib" ]; then
 fi
 cp "$root/scripts/tests/$test" "$fixture/test/"
 cp "$root/scripts/tests/SimulationFixtures.sol" "$fixture/test/"
-source=${STANDBY_SCRIPT_SOURCE:-$root/standby/evm/tasks/$operation/script}
-if [ -d "$source" ]; then
-    cp "$source"/*.sol "$fixture/script/"
+if [ "$operation" = "release-directory" ]; then
+    for op in release-directory-register release-directory-disable; do
+        cp "$root/standby/evm/tasks/$op/script"/*.sol "$fixture/script/"
+    done
+    if [ -n "${STANDBY_SCRIPT_SOURCE:-}" ]; then
+        cp "$STANDBY_SCRIPT_SOURCE" "$fixture/script/"
+    fi
 else
-    cp "$source" "$fixture/script/"
+    source=${STANDBY_SCRIPT_SOURCE:-$root/standby/evm/tasks/$operation/script}
+    if [ -d "$source" ]; then
+        cp "$source"/*.sol "$fixture/script/"
+    else
+        cp "$source" "$fixture/script/"
+    fi
 fi
 cd "$fixture"
 # Foundry env writes are process-global, so concurrent fixture tests can overwrite each other's inputs.

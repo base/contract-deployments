@@ -27,15 +27,46 @@ def main():
         else:
             raise ValueError(f"unexpected RPC bootstrap call: {args}")
     elif args[:2] == ["forge", "script"]:
-        script = next(token for token in args if token.endswith((":DelayUpgradeActivation", ":UpdateVerifierHashes")))
+        script = next(
+            token for token in args if token.endswith((
+                ":DelayUpgradeActivation",
+                ":UpdateVerifierHashes",
+                ":ReleaseDirectoryRegister",
+                ":ReleaseDirectoryDisable",
+            ))
+        )
         verifier = script.endswith(":UpdateVerifierHashes")
+        release_dir_register = script.endswith(":ReleaseDirectoryRegister")
+        release_dir_disable = script.endswith(":ReleaseDirectoryDisable")
+        release_dir = release_dir_register or release_dir_disable
         inner = args[args.index("--sig") + 2]
         if args[args.index("--sig") + 1] != "sign(address[])" or (not verifier and inner != "[]"):
-            raise ValueError("fixture expects a direct delay or nested verifier signing simulation")
+            raise ValueError("fixture expects a direct delay, release-directory, or nested verifier signing simulation")
         if os.environ.get("RECORD_STATE_DIFF") != "true":
             raise ValueError("the real signer generator must inject RECORD_STATE_DIFF=true")
         env = dict(os.environ, PATH=os.environ["ORIGINAL_PATH"], HOME=os.environ["ORIGINAL_HOME"])
-        keys = ("DISPUTE_GAME_FACTORY_PROXY", "CURRENT_AGGREGATE_VERIFIER", "NEW_AGGREGATE_VERIFIER") if verifier else ("PROTOCOL_VERSIONS_PROXY", "UPGRADE_ID", "EXPECTED_CURRENT_TIMESTAMP", "NEW_TIMESTAMP")
+        if verifier:
+            keys = ("DISPUTE_GAME_FACTORY_PROXY", "CURRENT_AGGREGATE_VERIFIER", "NEW_AGGREGATE_VERIFIER")
+        elif release_dir_register:
+            keys = (
+                "INCIDENT_MULTISIG",
+                "OPTIMISM_PORTAL",
+                "L2_CHAIN_ID",
+                "RELEASE_DIRECTORY",
+                "RELEASE_TARGET",
+                "RELEASE_RUNTIME_CODE_HASH",
+                "ACTIVATION_TIME",
+            )
+        elif release_dir_disable:
+            keys = (
+                "INCIDENT_MULTISIG",
+                "OPTIMISM_PORTAL",
+                "L2_CHAIN_ID",
+                "RELEASE_DIRECTORY",
+                "RELEASE_TARGET",
+            )
+        else:
+            keys = ("PROTOCOL_VERSIONS_PROXY", "UPGRADE_ID", "EXPECTED_CURRENT_TIMESTAMP", "NEW_TIMESTAMP")
         for key in keys:
             env["FIXTURE_" + key] = os.environ[key]
         env["FIXTURE_SENDER"] = args[args.index("--sender") + 1]
@@ -45,6 +76,9 @@ def main():
         if verifier:
             env["STANDBY_OPERATION"] = "update-verifier-hashes"
             env["FIXTURE_INNER_SAFE"] = inner.strip("[]")
+        elif release_dir:
+            env["STANDBY_OPERATION"] = "release-directory"
+            env["FIXTURE_RELEASE_DIRECTORY_OP"] = "register" if release_dir_register else "disable"
         subprocess.run(["sh", os.environ["SOURCE_ROOT"] + "/scripts/tests/run-standby-solidity.sh"], env=env, check=True)
     elif args[:2] == ["npx", "tsx"]:
         out = Path(args[args.index("--out") + 1])

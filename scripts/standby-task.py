@@ -115,6 +115,74 @@ def check_verifier(repo, task, network):
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
 
+RELEASE_DIRECTORY_CONTRACTS_COMMIT = "385f21a41f277d287db92fffe88dca41299162ea"
+
+
+def _check_hex_value(values, key, hex_len, allow_zero=False):
+    value = values.get(key, "")
+    if not re.fullmatch(rf"0x[0-9a-fA-F]{{{hex_len}}}", value):
+        raise ValueError(f"invalid {key}: expected a {hex_len // 2}-byte hex value")
+    if not allow_zero and int(value, 16) == 0:
+        raise ValueError(f"invalid {key}: expected a nonzero {hex_len // 2}-byte hex value")
+    return value
+
+
+def _check_release_directory_common(repo, task, network, required_keys, contracts_commit=None):
+    identifier(task.name, "task identifier")
+    identifier(network, "network identifier")
+    config = task / "config" / network
+    if os.path.lexists(config / "network.env"):
+        raise ValueError("network.env is reserved for the archive snapshot")
+    values = inputs(config / ".env")
+    if "RECORD_STATE_DIFF" in values:
+        raise ValueError("RECORD_STATE_DIFF is injected by the signer tool, not a task input")
+    if values.get("BASE_CONTRACTS_COMMIT") != RELEASE_DIRECTORY_CONTRACTS_COMMIT or (
+        contracts_commit is not None and contracts_commit != RELEASE_DIRECTORY_CONTRACTS_COMMIT
+    ):
+        raise ValueError(
+            "unsupported BASE_CONTRACTS_COMMIT; requires the reviewed base/contracts pin "
+            f"{RELEASE_DIRECTORY_CONTRACTS_COMMIT}"
+        )
+    _check_hex_value(values, "RELEASE_DIRECTORY", 40, allow_zero=False)
+    if "SAFE_NONCE" in values:
+        nonce = values["SAFE_NONCE"]
+        if not re.fullmatch(r"0|[1-9][0-9]*", nonce) or int(nonce) >= 1 << 256:
+            raise ValueError("invalid SAFE_NONCE")
+    allowed = set(required_keys) | {"BASE_CONTRACTS_COMMIT", "RELEASE_DIRECTORY", "SAFE_NONCE"}
+    unknown = values.keys() - allowed
+    if unknown:
+        raise ValueError(f"unexpected task inputs: {', '.join(sorted(unknown))}")
+    if not (config / "README.md").is_file():
+        raise ValueError("missing signer README")
+    if not (repo / "config" / f"{network}.env").is_file():
+        raise ValueError("missing global network configuration")
+    return values
+
+
+def check_release_directory_register(repo, task, network, contracts_commit=None):
+    values = _check_release_directory_common(
+        repo,
+        task,
+        network,
+        ("RELEASE_TARGET", "RELEASE_RUNTIME_CODE_HASH", "ACTIVATION_TIME"),
+        contracts_commit=contracts_commit,
+    )
+    _check_hex_value(values, "RELEASE_TARGET", 40, allow_zero=False)
+    _check_hex_value(values, "RELEASE_RUNTIME_CODE_HASH", 64, allow_zero=False)
+    activation = values.get("ACTIVATION_TIME", "")
+    if not re.fullmatch(r"[1-9][0-9]*", activation) or int(activation) >= 1 << 64:
+        raise ValueError("invalid ACTIVATION_TIME")
+    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+
+
+def check_release_directory_disable(repo, task, network, contracts_commit=None):
+    values = _check_release_directory_common(
+        repo, task, network, ("RELEASE_TARGET",), contracts_commit=contracts_commit
+    )
+    _check_hex_value(values, "RELEASE_TARGET", 40, allow_zero=False)
+    print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
+
+
 def archive(repo, task, network, date):
     identifier(task.name, "task identifier")
     identifier(network, "network identifier")
@@ -201,11 +269,19 @@ def archive(repo, task, network, date):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("check-delay", "check-verifier", "archive"):
+    for command in (
+        "check-delay",
+        "check-verifier",
+        "check-release-directory-register",
+        "check-release-directory-disable",
+        "archive",
+    ):
         target = sub.add_parser(command)
         target.add_argument("--repo", type=Path, required=True)
         target.add_argument("--task", type=Path, required=True)
         target.add_argument("--network", required=True)
+        if command in ("check-release-directory-register", "check-release-directory-disable"):
+            target.add_argument("--contracts-commit")
         if command == "archive":
             target.add_argument("--date", required=True)
     sub.add_parser("skip-origin").add_argument("validation", type=Path)
@@ -219,6 +295,14 @@ def main():
             check_delay(args.repo.resolve(), args.task.resolve(), args.network)
         elif args.command == "check-verifier":
             check_verifier(args.repo.resolve(), args.task.resolve(), args.network)
+        elif args.command == "check-release-directory-register":
+            check_release_directory_register(
+                args.repo.resolve(), args.task.resolve(), args.network, args.contracts_commit
+            )
+        elif args.command == "check-release-directory-disable":
+            check_release_directory_disable(
+                args.repo.resolve(), args.task.resolve(), args.network, args.contracts_commit
+            )
         else:
             archive(args.repo.resolve(), args.task.resolve(), args.network, args.date)
     except (ValueError, OSError) as error:
