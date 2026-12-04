@@ -28,6 +28,7 @@ contract MockReleaseDirectory {
     uint64 public immutable activationDelay;
     address public owner;
     address public pendingOwner;
+    bool public clearPendingOwnerOnAction;
     mapping(address => Release) internal _releases;
 
     constructor(address owner_, uint64 activationDelay_) {
@@ -45,12 +46,18 @@ contract MockReleaseDirectory {
         require(record.target.code.length > 0 && record.target.codehash == record.runtimeCodeHash, "code mismatch");
         require(_releases[record.target].target == address(0), "exists");
         _releases[record.target] = record;
+        if (clearPendingOwnerOnAction) {
+            pendingOwner = address(0);
+        }
     }
 
     function disable(address target) external {
         require(msg.sender == owner, "not owner");
         require(_releases[target].target != address(0), "unknown");
         _releases[target].enabled = false;
+        if (clearPendingOwnerOnAction) {
+            pendingOwner = address(0);
+        }
     }
 
     function setOwner(address owner_) external {
@@ -59,6 +66,10 @@ contract MockReleaseDirectory {
 
     function setPendingOwner(address pendingOwner_) external {
         pendingOwner = pendingOwner_;
+    }
+
+    function setClearPendingOwnerOnAction(bool enabled_) external {
+        clearPendingOwnerOnAction = enabled_;
     }
 
     function isEnabled(address target) external view returns (bool) {
@@ -524,7 +535,6 @@ contract ReleaseDirectoryTemplatesTest is Test {
 
     function test_ownerAndPendingOwnerInSignAndVerify() public {
         _setBaseEnv();
-        uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
         // 1. Register: wrong owner (raw unaliased Safe) refused in check(), sign(), and Verify.
         directory.setOwner(INCIDENT_SAFE);
         RegisterHarness regWrongOwner = new RegisterHarness();
@@ -538,31 +548,17 @@ contract ReleaseDirectoryTemplatesTest is Test {
         verifyRegWrongOwner.run();
         vm.chainId(L1_CHAIN);
 
-        // 2. Register: aliased owner with non-zero pendingOwner refused in check(), sign(), and Verify.
+        // 2. Register: aliased owner with non-zero pendingOwner succeeds in check(), sign(), and Verify while preserving pendingOwner.
         directory.setOwner(aliasedSafe);
         directory.setPendingOwner(address(0xBEEF));
         RegisterHarness regPending = new RegisterHarness();
-        vm.expectRevert("directory has pending owner");
         regPending.check();
-        vm.expectRevert("directory has pending owner");
         regPending.sign(new address[](0));
-        // Even if already registered on L2, Verify rejects non-zero pendingOwner.
+        assertEq(directory.pendingOwner(), address(0xBEEF));
+        assertEq(directory.releaseOf(address(target)).target, address(target));
+        assertTrue(directory.releaseOf(address(target)).enabled);
         vm.chainId(L2_CHAIN);
-        vm.prank(aliasedSafe);
-        directory.register(
-            MockReleaseDirectory.Release({
-                chainId: L2_CHAIN,
-                target: address(target),
-                runtimeCodeHash: address(target).codehash,
-                activationTime: activationTime,
-                enabled: true
-            })
-        );
         VerifyReleaseDirectoryRegister verifyRegPending = new VerifyReleaseDirectoryRegister();
-        vm.expectRevert("directory has pending owner");
-        verifyRegPending.run();
-        // Clearing pendingOwner back to address(0) with aliasedSafe owner passes register Verify.
-        directory.setPendingOwner(address(0));
         verifyRegPending.run();
         vm.chainId(L1_CHAIN);
 
@@ -607,6 +603,67 @@ contract ReleaseDirectoryTemplatesTest is Test {
         vm.setEnv("ACTIVATION_TIME", vm.toString((uint256(1) << 64) + uint256(activationTime)));
         vm.expectRevert("activation time out of range");
         new VerifyReleaseDirectoryRegister();
+        _setBaseEnv();
+        vm.chainId(L1_CHAIN);
+    }
+
+    function test_replayRejectsPendingOwnerMutation() public {
+        _setBaseEnv();
+        uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
+        directory.setPendingOwner(address(0xBEEF));
+        directory.setClearPendingOwnerOnAction(true);
+
+        // 1. Register replay must revert if register() mutates pendingOwner().
+        RegisterHarness reg = new RegisterHarness();
+        vm.expectRevert("directory pending owner changed");
+        reg.sign(new address[](0));
+        assertEq(directory.pendingOwner(), address(0xBEEF));
+
+        // 2. Register target cleanly, then verify disable replay reverts if disable() mutates pendingOwner().
+        directory.setClearPendingOwnerOnAction(false);
+        vm.chainId(L2_CHAIN);
+        vm.prank(aliasedSafe);
+        directory.register(
+            MockReleaseDirectory.Release({
+                chainId: L2_CHAIN,
+                target: address(target),
+                runtimeCodeHash: address(target).codehash,
+                activationTime: activationTime,
+                enabled: true
+            })
+        );
+        vm.chainId(L1_CHAIN);
+        assertEq(directory.pendingOwner(), address(0xBEEF));
+
+        directory.setClearPendingOwnerOnAction(true);
+        DisableHarness dis = new DisableHarness();
+        vm.expectRevert("directory pending owner changed");
+        dis.sign(new address[](0));
+        assertEq(directory.pendingOwner(), address(0xBEEF));
+    }
+
+    function test_verifyDisableRejectsZeroInputs() public {
+        _setBaseEnv();
+        vm.chainId(L2_CHAIN);
+
+        vm.setEnv("INCIDENT_MULTISIG", vm.toString(address(0)));
+        vm.expectRevert("incident multisig unset");
+        new VerifyReleaseDirectoryDisable();
+        _setBaseEnv();
+
+        vm.setEnv("RELEASE_DIRECTORY", vm.toString(address(0)));
+        vm.expectRevert("release directory unset");
+        new VerifyReleaseDirectoryDisable();
+        _setBaseEnv();
+
+        vm.setEnv("RELEASE_TARGET", vm.toString(address(0)));
+        vm.expectRevert("release target unset");
+        new VerifyReleaseDirectoryDisable();
+        _setBaseEnv();
+
+        vm.setEnv("L2_CHAIN_ID", "0");
+        vm.expectRevert("L2 chain id unset");
+        new VerifyReleaseDirectoryDisable();
         _setBaseEnv();
         vm.chainId(L1_CHAIN);
     }

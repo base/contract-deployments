@@ -176,10 +176,25 @@ contract ReleaseDirectoryDisable is MultisigScript {
 
 /// @notice Post-execution L2 verifier run against `L2_RPC_URL` after the L1 deposit is derived on L2.
 contract VerifyReleaseDirectoryDisable is Script {
-    address internal immutable expectedOwner = AddressAliasHelper.applyL1ToL2Alias(vm.envAddress("INCIDENT_MULTISIG"));
-    IReleaseDirectory internal immutable directory = IReleaseDirectory(vm.envAddress("RELEASE_DIRECTORY"));
-    address internal immutable releaseTarget = vm.envAddress("RELEASE_TARGET");
-    uint256 internal immutable l2ChainId = vm.envUint("L2_CHAIN_ID");
+    address internal immutable expectedOwner;
+    IReleaseDirectory internal immutable directory;
+    address internal immutable releaseTarget;
+    uint256 internal immutable l2ChainId;
+
+    constructor() {
+        address ownerSafe = vm.envAddress("INCIDENT_MULTISIG");
+        address directoryAddr = vm.envAddress("RELEASE_DIRECTORY");
+        releaseTarget = vm.envAddress("RELEASE_TARGET");
+        l2ChainId = vm.envUint("L2_CHAIN_ID");
+
+        require(ownerSafe != address(0), "incident multisig unset");
+        require(directoryAddr != address(0), "release directory unset");
+        require(releaseTarget != address(0), "release target unset");
+        require(l2ChainId != 0, "L2 chain id unset");
+
+        expectedOwner = AddressAliasHelper.applyL1ToL2Alias(ownerSafe);
+        directory = IReleaseDirectory(directoryAddr);
+    }
 
     function run() external view {
         require(block.chainid == l2ChainId, "L2 chain id mismatch");
