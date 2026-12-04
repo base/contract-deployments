@@ -206,12 +206,32 @@ contract ReleaseDirectoryRegister is MultisigScript {
 
 /// @notice Post-execution L2 verifier run against `L2_RPC_URL` after the L1 deposit is derived on L2.
 contract VerifyReleaseDirectoryRegister is Script {
-    address internal immutable expectedOwner = AddressAliasHelper.applyL1ToL2Alias(vm.envAddress("INCIDENT_MULTISIG"));
-    IReleaseDirectory internal immutable directory = IReleaseDirectory(vm.envAddress("RELEASE_DIRECTORY"));
-    address internal immutable releaseTarget = vm.envAddress("RELEASE_TARGET");
-    bytes32 internal immutable runtimeCodeHash = vm.envBytes32("RELEASE_RUNTIME_CODE_HASH");
-    uint64 internal immutable activationTime = uint64(vm.envUint("ACTIVATION_TIME"));
-    uint256 internal immutable l2ChainId = vm.envUint("L2_CHAIN_ID");
+    address internal immutable expectedOwner;
+    IReleaseDirectory internal immutable directory;
+    address internal immutable releaseTarget;
+    bytes32 internal immutable runtimeCodeHash;
+    uint64 internal immutable activationTime;
+    uint256 internal immutable l2ChainId;
+
+    constructor() {
+        address ownerSafe = vm.envAddress("INCIDENT_MULTISIG");
+        address directoryAddr = vm.envAddress("RELEASE_DIRECTORY");
+        releaseTarget = vm.envAddress("RELEASE_TARGET");
+        runtimeCodeHash = vm.envBytes32("RELEASE_RUNTIME_CODE_HASH");
+        uint256 rawActivation = vm.envUint("ACTIVATION_TIME");
+        l2ChainId = vm.envUint("L2_CHAIN_ID");
+
+        require(ownerSafe != address(0), "incident multisig unset");
+        require(directoryAddr != address(0), "release directory unset");
+        require(releaseTarget != address(0), "release target unset");
+        require(runtimeCodeHash != bytes32(0), "runtime code hash unset");
+        require(rawActivation > 0 && rawActivation <= type(uint64).max, "activation time out of range");
+        require(l2ChainId != 0, "L2 chain id unset");
+
+        expectedOwner = AddressAliasHelper.applyL1ToL2Alias(ownerSafe);
+        directory = IReleaseDirectory(directoryAddr);
+        activationTime = uint64(rawActivation);
+    }
 
     function run() external view {
         require(block.chainid == l2ChainId, "L2 chain id mismatch");

@@ -4,7 +4,7 @@ Run this operation directly from `standby/evm/tasks/release-directory-disable/`.
 
 ## Freshness review
 
-Before invoking, confirm the target L2 `ReleaseDirectory` ABI still matches `disable(address)` (selector `0xe6c09edf`), that its live L2 `owner()` equals the L2 alias of global `INCIDENT_MULTISIG` (`address(uint160(INCIDENT_MULTISIG) + 0x1111000000000000000000000000000000001111)`, which is `0x25646667cD30e52c0b458bAAcCB9fAdA7046f167` on mainnet), and that `pendingOwner() == address(0)`. Confirm `INCIDENT_MULTISIG` owners, threshold, and live nonce on L1, and confirm `OPTIMISM_PORTAL` is unpaused. Note that disabling a release is immediate and permanent: `ReleaseDirectory` has no re-enable function. It works on both currently active releases and pending releases during their activation delay window. The reviewed contracts pin is `385f21a41f277d287db92fffe88dca41299162ea`.
+Before invoking, confirm the target L2 `ReleaseDirectory` ABI still matches `disable(address)` (selector `0xe6c09edf`) and that its live L2 `owner()` equals the L2 alias of global `INCIDENT_MULTISIG` (`address(uint160(INCIDENT_MULTISIG) + 0x1111000000000000000000000000000000001111)`, which is `0x25646667cD30e52c0b458bAAcCB9fAdA7046f167` on mainnet). Disabling remains available while a `pendingOwner()` is set so an in-flight ownership transfer cannot block emergency revocation. Confirm `INCIDENT_MULTISIG` owners, threshold, and live nonce on L1, and confirm `OPTIMISM_PORTAL` is unpaused. Note that disabling a release is immediate and permanent: `ReleaseDirectory` has no re-enable function. It works on both currently active releases and pending releases during their activation delay window. The reviewed contracts pin is `385f21a41f277d287db92fffe88dca41299162ea`.
 
 This flow executes directly through `INCIDENT_MULTISIG` on L1. It does not go through the ProxyAdmin owner, needs no Security Council approval, and needs no task-origin signatures, including on mainnet. The `gen-validation-cb` target explicitly skips task-origin validation in the generated `base-signer.json`. The signer tool still validates the simulation and transaction hashes.
 
@@ -71,7 +71,7 @@ Wait for L2 derivation of the L1 deposit block (typically a few minutes after L1
 make TASK_NETWORK=<network> verify
 ```
 
-`verify` checks `L2_CHAIN_ID`, `owner() == applyL1ToL2Alias(INCIDENT_MULTISIG)`, `pendingOwner() == address(0)`, that `RELEASE_TARGET` is registered, `enabled == false`, and `isEnabled(RELEASE_TARGET) == false` on live L2 state.
+`verify` checks `L2_CHAIN_ID`, `owner() == applyL1ToL2Alias(INCIDENT_MULTISIG)`, that `RELEASE_TARGET` is registered, `enabled == false`, and `isEnabled(RELEASE_TARGET) == false` on live L2 state.
 
 Forge broadcasts belong to task-scoped `records/<script>/<chain-id>/`. Mark each invocation `Status: EXECUTED` with its transaction link, or `Status: CANCELED` with the reason on a separate line. Update the matching step, `executed_tx`, and `last_updated` in task-root `status.json` in the same change, then run `make check-task-status` from the repository root.
 

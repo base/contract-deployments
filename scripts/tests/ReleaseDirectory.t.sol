@@ -450,7 +450,7 @@ contract ReleaseDirectoryTemplatesTest is Test {
         alreadyDisabled.check();
     }
 
-    function test_registerAndDisableRefuseWrongOwnerAndPendingOwnerInSignAndVerify() public {
+    function test_ownerAndPendingOwnerInSignAndVerify() public {
         _setBaseEnv();
         uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
         // 1. Register: wrong owner (raw unaliased Safe) refused in check(), sign(), and Verify.
@@ -507,24 +507,35 @@ contract ReleaseDirectoryTemplatesTest is Test {
         verifyDisWrongOwner.run();
         vm.chainId(L1_CHAIN);
 
-        // 4. Disable: aliased owner with non-zero pendingOwner refused in check(), sign(), and Verify.
+        // 4. Disable: aliased owner with non-zero pendingOwner succeeds in check(), sign(), and Verify (kill-switch must not be blocked during ownership transfer).
         directory.setOwner(aliasedSafe);
         directory.setPendingOwner(address(0xBEEF));
         DisableHarness disPending = new DisableHarness();
-        vm.expectRevert("directory has pending owner");
         disPending.check();
-        vm.expectRevert("directory has pending owner");
         disPending.sign(new address[](0));
+        assertEq(directory.pendingOwner(), address(0xBEEF));
+        assertFalse(directory.releaseOf(address(target)).enabled);
+        assertFalse(directory.isEnabled(address(target)));
         vm.chainId(L2_CHAIN);
-        vm.prank(aliasedSafe);
-        directory.disable(address(target));
         VerifyReleaseDirectoryDisable verifyDisPending = new VerifyReleaseDirectoryDisable();
-        vm.expectRevert("directory has pending owner");
         verifyDisPending.run();
+        vm.chainId(L1_CHAIN);
+    }
 
-        // 5. Clearing pendingOwner back to address(0) with aliasedSafe owner passes disable Verify.
-        directory.setPendingOwner(address(0));
-        verifyDisPending.run();
+    function test_verifyRegisterRejectsActivationTimeOutOfRange() public {
+        _setBaseEnv();
+        uint64 activationTime = NOW_TS + ACTIVATION_DELAY + 3600;
+        vm.chainId(L2_CHAIN);
+
+        vm.setEnv("ACTIVATION_TIME", "0");
+        vm.expectRevert("activation time out of range");
+        new VerifyReleaseDirectoryRegister();
+
+        // A value >= 2^64 whose low 64 bits equal activationTime must not silently truncate.
+        vm.setEnv("ACTIVATION_TIME", vm.toString((uint256(1) << 64) + uint256(activationTime)));
+        vm.expectRevert("activation time out of range");
+        new VerifyReleaseDirectoryRegister();
+        _setBaseEnv();
         vm.chainId(L1_CHAIN);
     }
 
