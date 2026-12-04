@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 OPERATION = "delay-upgrade-activation"
@@ -55,6 +56,18 @@ class StandbyFixture(unittest.TestCase):
     def snapshot(self):
         return {str(p.relative_to(self.task)): p.read_bytes() for p in self.task.rglob("*") if p.is_file()}
 
+    def assert_canonical_standby_has_no_invocation_data(self, task):
+        ref = os.environ.get("GITHUB_REF") or run("git", "symbolic-ref", "-q", "HEAD", cwd=ROOT).stdout.strip()
+        # Operational PRs use the standby directory in place, but main must always be empty.
+        if ref == "refs/heads/main":
+            for name in sorted(INVOCATION_DIRS):
+                self.assertFalse(os.path.lexists(task / name), f"{task.name}/{name} must not be on main")
+        for path in task.rglob("*"):
+            relative = path.relative_to(task)
+            if relative.parts[0] not in INVOCATION_DIRS:
+                self.assertFalse(path.suffix == ".json" or path.name == ".env",
+                                 f"{task.name}/{relative} is outside the invocation paths")
+
     def finalize(self, network="local", status="EXECUTED"):
         config = self.task / "config" / network
         config.mkdir(parents=True, exist_ok=True)
@@ -89,8 +102,18 @@ class StandbyLifecycle(StandbyFixture):
         self.assertTrue(task.is_dir(), "canonical verifier standby operation is missing")
         self.assertTrue((task / "Makefile").is_file())
         self.assertTrue((task / "FACILITATOR.md").is_file())
-        self.assertTrue(all(not (task / name).exists() for name in INVOCATION_DIRS))
-        self.assertFalse(any(path.suffix == ".json" or path.name == ".env" for path in task.rglob("*")))
+        self.assert_canonical_standby_has_no_invocation_data(task)
+
+    def test_canonical_checks_distinguish_main_and_invocation(self):
+        with patch.dict(os.environ, {"GITHUB_REF": "refs/heads/main"}):
+            with self.assertRaisesRegex(AssertionError, "config must not be on main"):
+                self.assert_canonical_standby_has_no_invocation_data(self.task)
+        with patch.dict(os.environ, {"GITHUB_REF": "refs/pull/1/merge"}):
+            self.assert_canonical_standby_has_no_invocation_data(self.task)
+            misplaced = self.task / "script" / "unexpected.json"
+            misplaced.write_text("{}")
+            with self.assertRaisesRegex(AssertionError, "unexpected.json is outside the invocation paths"):
+                self.assert_canonical_standby_has_no_invocation_data(self.task)
 
     def test_verifier_archive_preserves_canonical_bytes(self):
         source = ROOT / "standby/evm/tasks/update-verifier-hashes"
@@ -546,7 +569,7 @@ class ReleaseDirectoryStandby(StandbyFixture):
         (self.config / ".env").write_text("".join(f"{k}={v}\n" for k, v in merged.items()))
         (self.config / "README.md").write_text(f"# Fixture {op}\n\nStatus: READY TO SIGN\n")
 
-    def test_canonical_directories_have_no_invocation_data(self):
+    def test_standby_layout_separates_canonical_and_invocation_data(self):
         for op in self.OPERATIONS:
             with self.subTest(op=op):
                 task = ROOT / "standby/evm/tasks" / op
@@ -554,8 +577,7 @@ class ReleaseDirectoryStandby(StandbyFixture):
                 self.assertTrue((task / "Makefile").is_file())
                 self.assertTrue((task / "README.md").is_file())
                 self.assertTrue((task / "FACILITATOR.md").is_file())
-                self.assertTrue(all(not (task / name).exists() for name in INVOCATION_DIRS))
-                self.assertFalse(any(p.suffix == ".json" or p.name == ".env" for p in task.rglob("*")))
+                self.assert_canonical_standby_has_no_invocation_data(task)
 
     def test_every_command_requires_command_line_network(self):
         self.env["TASK_NETWORK"] = "local"
