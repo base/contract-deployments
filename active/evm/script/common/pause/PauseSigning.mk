@@ -4,18 +4,24 @@ endif
 ifeq ($(strip $(TASK_NETWORK)),)
 $(error TASK_NETWORK must not be empty)
 endif
+ifeq ($(strip $(REPO_ROOT)),)
+$(error REPO_ROOT must be set; include the root Makefile before PauseSigning.mk)
+endif
 
 PAUSE_SIGNING_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+PAUSE_TOOL_BIN := $(REPO_ROOT)/.tools/pause-bin
+ifeq ($(strip $(PAUSE_TOOL_BIN)),)
+$(error PAUSE_TOOL_BIN must not be empty)
+endif
 
 .PHONY: deps-pause sign-pause
 deps-pause: bootstrap-mise
-	@set -eu; \
-	goroot=$$($(MISE_EXEC) go env GOROOT); \
-	[ -n "$$goroot" ] || { echo "Could not resolve mise Go GOROOT" >&2; exit 1; }; \
-	GOBIN="$$goroot/bin" $(MISE_EXEC) go install github.com/base/eip712sign@v0.0.11
+	@mkdir -p "$(PAUSE_TOOL_BIN)"
+	@GOBIN="$(PAUSE_TOOL_BIN)" $(MISE_EXEC) go install github.com/base/eip712sign@v0.0.16
 
 sign-pause: deps-pause
 	@TASK_NETWORK="$(TASK_NETWORK)" L1_RPC_URL="$(L1_RPC_URL)" \
 		INCIDENT_MULTISIG="$(INCIDENT_MULTISIG)" SYSTEM_CONFIG="$(SYSTEM_CONFIG)" \
 		LEDGER_ACCOUNT="$(LEDGER_ACCOUNT)" MISE="$(MISE)" \
+		PAUSE_TOOL_BIN="$(PAUSE_TOOL_BIN)" \
 		bash "$(PAUSE_SIGNING_DIR)sign-pause.sh"

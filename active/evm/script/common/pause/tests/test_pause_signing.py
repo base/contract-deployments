@@ -21,7 +21,7 @@ case ${0##*/} in
             exec)
                 shift 2
                 case $1 in
-                    go|cast|"$FIXTURE/goroot/bin/eip712sign") exec "$@" ;;
+                    go|cast) exec "$@" ;;
                     *) exit 1 ;;
                 esac
                 ;;
@@ -29,9 +29,7 @@ case ${0##*/} in
         esac
         ;;
     go)
-        if [[ $1 == env && $2 == GOROOT ]]; then
-            echo "$FIXTURE/goroot"
-        elif [[ $1 == install ]]; then
+        if [[ $1 == install && ${2:-} == github.com/base/eip712sign@v0.0.16 ]]; then
             mkdir -p "$GOBIN"
             cp "$FIXTURE/bin/fake-tool" "$GOBIN/eip712sign"
         else
@@ -106,11 +104,15 @@ class PauseSigningTest(unittest.TestCase):
             f"include {REPO}/Makefile\ninclude {COMMON}/PauseSigning.mk\n"
             "include config/$(TASK_NETWORK)/.env\n"
         )
+        self.pause_tool_bin = self.task / ".tools/pause-bin"
         self.env = dict(PATH=f"{tools}:{os.defpath}", HOME=str(self.task),
                         FIXTURE=str(self.task), GOPATH=str(self.task / "gopath"),
                         GOBIN=str(self.task / "unrelated-bin"),
                         REAL_MKDIR=shutil.which("mkdir", path=os.defpath))
-        self.command = ["make", "--no-print-directory", "TASK_NETWORK=mainnet", "sign-pause"]
+        self.command = [
+            "make", "--no-print-directory", "TASK_NETWORK=mainnet",
+            f"PAUSE_TOOL_BIN={self.pause_tool_bin}", "sign-pause",
+        ]
 
     def make(self, **env):
         return subprocess.run(self.command, cwd=self.task, env=dict(self.env, **env),
@@ -221,6 +223,33 @@ class PauseSigningTest(unittest.TestCase):
         self.assertIn("context changed", changed.stdout)
         self.assertEqual({p.name: p.read_bytes() for p in state.iterdir()}, before)
         self.assertFalse((self.config / "signatures-pause.txt").exists())
+
+    def test_deps_pause_uses_isolated_repo_local_tool_dir_and_pinned_version(self):
+        dry_run = subprocess.run(
+            ["make", "--no-print-directory", "-n", "TASK_NETWORK=mainnet", "deps-pause"],
+            cwd=self.task,
+            env=dict(self.env, PAUSE_TOOL_BIN=str(self.task / "env-hijack-bin")),
+            text=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        )
+        self.assertEqual(dry_run.returncode, 0, dry_run.stdout)
+        expected_bin = f"{REPO}/.tools/pause-bin"
+        self.assertIn(f'GOBIN="{expected_bin}"', dry_run.stdout)
+        self.assertIn("go install github.com/base/eip712sign@v0.0.16", dry_run.stdout)
+        self.assertNotIn("GOROOT", dry_run.stdout)
+        self.assertNotIn("env-hijack-bin", dry_run.stdout)
+
+        install = subprocess.run(
+            ["make", "--no-print-directory", "TASK_NETWORK=mainnet",
+             f"PAUSE_TOOL_BIN={self.pause_tool_bin}", "deps-pause"],
+            cwd=self.task, env=self.env, text=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        )
+        self.assertEqual(install.returncode, 0, install.stdout)
+        self.assertTrue((self.pause_tool_bin / "eip712sign").is_file())
+        self.assertFalse((self.task / "unrelated-bin").exists())
+        self.assertFalse((self.task / "gopath").exists())
+        self.assertFalse((self.task / "goroot").exists())
 
 
 if __name__ == "__main__":

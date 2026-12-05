@@ -28,3 +28,4 @@ yarn-error.log
 
 .DS_Store
 signer-tool/
+/.tools/
