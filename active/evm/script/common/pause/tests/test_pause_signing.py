@@ -29,7 +29,7 @@ case ${0##*/} in
         esac
         ;;
     go)
-        if [[ $1 == install && ${2:-} == github.com/base/eip712sign@v0.0.16 ]]; then
+        if [[ $1 == install && ${2:-} == github.com/base/eip712sign@v0.0.16 && ${GOBIN:-} == /* ]]; then
             mkdir -p "$GOBIN"
             cp "$FIXTURE/bin/fake-tool" "$GOBIN/eip712sign"
         else
@@ -226,7 +226,7 @@ class PauseSigningTest(unittest.TestCase):
 
     def test_deps_pause_uses_isolated_repo_local_tool_dir_and_pinned_version(self):
         dry_run = subprocess.run(
-            ["make", "--no-print-directory", "-n", "TASK_NETWORK=mainnet", "deps-pause"],
+            ["make", "--no-print-directory", "-n", "TASK_NETWORK=mainnet", "sign-pause"],
             cwd=self.task,
             env=dict(self.env, PAUSE_TOOL_BIN=str(self.task / "env-hijack-bin")),
             text=True, stdin=subprocess.DEVNULL,
@@ -236,6 +236,8 @@ class PauseSigningTest(unittest.TestCase):
         expected_bin = f"{REPO}/.tools/pause-bin"
         self.assertIn(f'GOBIN="{expected_bin}"', dry_run.stdout)
         self.assertIn("go install github.com/base/eip712sign@v0.0.16", dry_run.stdout)
+        self.assertIn(f'PAUSE_TOOL_BIN="{expected_bin}"', dry_run.stdout)
+        self.assertIn("sign-pause.sh", dry_run.stdout)
         self.assertNotIn("GOROOT", dry_run.stdout)
         self.assertNotIn("env-hijack-bin", dry_run.stdout)
 
@@ -250,6 +252,28 @@ class PauseSigningTest(unittest.TestCase):
         self.assertFalse((self.task / "unrelated-bin").exists())
         self.assertFalse((self.task / "gopath").exists())
         self.assertFalse((self.task / "goroot").exists())
+
+    def test_relative_pause_tool_bin_is_rejected_without_creating_directory(self):
+        rel_bin = "relative-pause-bin"
+        result = subprocess.run(
+            ["make", "--no-print-directory", "TASK_NETWORK=mainnet",
+             f"PAUSE_TOOL_BIN={rel_bin}", "deps-pause"],
+            cwd=self.task, env=self.env, text=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PAUSE_TOOL_BIN must be an absolute path", result.stdout)
+        self.assertFalse((self.task / rel_bin).exists())
+
+        spaced_bin = self.task / "pause bin"
+        spaced = subprocess.run(
+            ["make", "--no-print-directory", "TASK_NETWORK=mainnet",
+             f"PAUSE_TOOL_BIN={spaced_bin}", "deps-pause"],
+            cwd=self.task, env=self.env, text=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        )
+        self.assertEqual(spaced.returncode, 0, spaced.stdout)
+        self.assertTrue((spaced_bin / "eip712sign").is_file())
 
 
 if __name__ == "__main__":

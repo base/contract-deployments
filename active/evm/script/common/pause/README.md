@@ -11,6 +11,8 @@ make TASK_NETWORK=<network> deps-pause
 make TASK_NETWORK=<network> sign-pause
 ```
 
+On Linux, `deps-pause` builds `eip712sign@v0.0.16` against `libudev` headers (`libudev-dev` on Debian/Ubuntu or `systemd-devel` on Fedora/RHEL); macOS requires no extra packages.
+
 If the facilitator specifies a different Ledger account, append `LEDGER_ACCOUNT=<account>` to both commands and every rerun.
 
 Unlock the Ledger and open the Ethereum app. Approve each transaction when prompted. The recipe hides the signing tool's signature output. It installs and runs the pinned signing tool (`eip712sign@v0.0.16`) under the repo-local `.tools/pause-bin` directory, without changing your global `GOBIN`, `GOROOT/bin`, or other tasks' installs.

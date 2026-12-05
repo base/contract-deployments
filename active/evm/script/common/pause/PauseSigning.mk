@@ -13,6 +13,11 @@ PAUSE_TOOL_BIN := $(REPO_ROOT)/.tools/pause-bin
 ifeq ($(strip $(PAUSE_TOOL_BIN)),)
 $(error PAUSE_TOOL_BIN must not be empty)
 endif
+_PAUSE_EMPTY :=
+_PAUSE_SPACE := $(_PAUSE_EMPTY) $(_PAUSE_EMPTY)
+ifeq ($(filter /%,$(firstword $(subst $(_PAUSE_SPACE),_,$(PAUSE_TOOL_BIN)))),)
+$(error PAUSE_TOOL_BIN must be an absolute path: $(PAUSE_TOOL_BIN))
+endif
 
 .PHONY: deps-pause sign-pause
 deps-pause: bootstrap-mise
