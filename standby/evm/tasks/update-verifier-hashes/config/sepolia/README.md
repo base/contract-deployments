@@ -1,6 +1,6 @@
 # Rotate verifier hashes on sepolia
 
-Status: READY TO SIGN
+Status: [EXECUTED](https://sepolia.etherscan.io/tx/0xd30c0efbc607955d58ddc44d78df4d202b331a99e4347d0be899f6daf4d4427f)
 
 ## Description
 
