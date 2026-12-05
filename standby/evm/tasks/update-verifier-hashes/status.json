@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "task": "update-verifier-hashes",
+  "kind": "standby",
+  "networks": {
+    "zeronet": {
+      "step": "executed",
+      "pr": "https://github.com/base/contract-deployments/pull/837",
+      "blocksec_ticket": null,
+      "signatures": {
+        "base-signer": {
+          "collected": 3,
+          "required": 3
+        },
+        "security-council-signer": {
+          "collected": 1,
+          "required": 1
+        }
+      },
+      "executed_tx": "0x3a1213a45110aaec104ea9f3e67770721efd1e6563f589821afe12cf1a581dbe"
+    },
+    "sepolia": {
+      "step": "executed",
+      "pr": "https://github.com/base/contract-deployments/pull/837",
+      "blocksec_ticket": null,
+      "signatures": {
+        "base-signer": {
+          "collected": 3,
+          "required": 3
+        },
+        "security-council-signer": {
+          "collected": 1,
+          "required": 1
+        }
+      },
+      "executed_tx": "0xd30c0efbc607955d58ddc44d78df4d202b331a99e4347d0be899f6daf4d4427f"
+    },
+    "mainnet": {
+      "step": "ready_to_sign",
+      "pr": "https://github.com/base/contract-deployments/pull/837",
+      "blocksec_ticket": null,
+      "signatures": {
+        "base-signer": {
+          "collected": 0,
+          "required": 3
+        },
+        "security-council-signer": {
+          "collected": 0,
+          "required": 8
+        }
+      },
+      "executed_tx": null
+    }
+  },
+  "last_updated": "2026-12-05T23:15:00Z"
+}
