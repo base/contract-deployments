@@ -27,11 +27,27 @@ import json, os, sys
 from pathlib import Path
 
 log_path = Path({str(log_path)!r})
-entry = {{"cwd": os.getcwd(), "args": sys.argv[1:]}}
+cwd = Path.cwd()
+entry = {{
+    "cwd": str(cwd),
+    "args": sys.argv[1:],
+    "has_foundry_toml": (cwd / "foundry.toml").is_file(),
+    "foundry_toml": (cwd / "foundry.toml").read_text(encoding="utf-8") if (cwd / "foundry.toml").is_file() else None,
+    "has_lib_contracts": (cwd / "lib/contracts").is_dir(),
+    "has_parent_lib_contracts": (cwd.parent.parent / "lib/contracts").is_dir(),
+    "has_tasks": (cwd / "tasks").exists(),
+    "has_script": (cwd / "script").exists(),
+}}
 with log_path.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps(entry) + "\\n")
 if sys.argv[1:2] == ["install"]:
-    (Path.cwd() / "lib/contracts").mkdir(parents=True, exist_ok=True)
+    (cwd / "lib/contracts").mkdir(parents=True, exist_ok=True)
+    for arg in sys.argv[2:]:
+        if "@" in arg and not arg.startswith("-"):
+            name = arg.rsplit("/", 1)[-1].split("@", 1)[0]
+            (cwd / "lib" / name).mkdir(parents=True, exist_ok=True)
+if sys.argv[1:2] == ["build"]:
+    (cwd / "out").mkdir(exist_ok=True)
 if os.environ.get("FAKE_FORGE_FAIL") == sys.argv[1]:
     sys.exit(1)
 """,
@@ -102,6 +118,66 @@ class ActiveEvmTasksTest(unittest.TestCase):
         env_empty = self.put("active/evm/tasks/t/config/sepolia/.env", "BASE_CONTRACTS_COMMIT=\n")
         self.assertIsNone(MODULE.parse_contracts_commit(env_empty))
 
+    def test_parse_contracts_commit_edge_cases_and_make_operators(self):
+        cases = [
+            (f"BASE_CONTRACTS_COMMIT='{COMMIT_A}' # inline\n", COMMIT_A),
+            (f"BASE_CONTRACTS_COMMIT={COMMIT_A} # unquoted comment\n", COMMIT_A),
+            (f"BASE_CONTRACTS_COMMIT := {COMMIT_A}\n", COMMIT_A),
+            (f"BASE_CONTRACTS_COMMIT ?= {COMMIT_B}\n", COMMIT_B),
+            (f"export BASE_CONTRACTS_COMMIT := '{COMMIT_B}'\n", COMMIT_B),
+            ("BASE_CONTRACTS_COMMIT=\"\" # empty quoted\n", None),
+        ]
+        for idx, (content, expected) in enumerate(cases):
+            env_file = self.put(f"active/evm/tasks/t/config/net{idx}/.env", content)
+            self.assertEqual(MODULE.parse_contracts_commit(env_file), expected, content)
+
+        unterminated_double = self.put("active/evm/tasks/t/config/bad1/.env", f'BASE_CONTRACTS_COMMIT="{COMMIT_A}\n')
+        with self.assertRaisesRegex(ValueError, "unterminated quote"):
+            MODULE.parse_contracts_commit(unterminated_double)
+
+        unterminated_single = self.put("active/evm/tasks/t/config/bad2/.env", f"BASE_CONTRACTS_COMMIT='{COMMIT_A}\n")
+        with self.assertRaisesRegex(ValueError, "unterminated quote"):
+            MODULE.parse_contracts_commit(unterminated_single)
+
+        trailing_text = self.put(
+            "active/evm/tasks/t/config/bad3/.env", f'BASE_CONTRACTS_COMMIT="{COMMIT_A}" extra\n'
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected trailing text"):
+            MODULE.parse_contracts_commit(trailing_text)
+
+        makefile = self.put(
+            "active/evm/tasks/t/Makefile",
+            f"target:\n\tBASE_CONTRACTS_COMMIT={COMMIT_B} echo hi\n",
+        )
+        self.assertIsNone(MODULE.parse_contracts_commit(makefile, top_level_only=True))
+
+    def test_makefile_commit_fallback_precedence(self):
+        # No config/*/.env -> Makefile pin used instead of default_commit.
+        self.put("active/evm/tasks/task-mk-only/script/A.s.sol", "// A\n")
+        self.put("active/evm/tasks/task-mk-only/Makefile", f"BASE_CONTRACTS_COMMIT := {COMMIT_B}\n")
+
+        # config/*/.env exists without commit -> Makefile ?= pin used before default_commit.
+        self.put("active/evm/tasks/task-env-empty/script/B.s.sol", "// B\n")
+        self.put("active/evm/tasks/task-env-empty/config/zeronet/.env", "OTHER=1\n")
+        self.put("active/evm/tasks/task-env-empty/Makefile", f"BASE_CONTRACTS_COMMIT ?= {COMMIT_B}\n")
+
+        # config/*/.env pin overrides Makefile pin.
+        self.put("active/evm/tasks/task-env-wins/script/C.s.sol", "// C\n")
+        self.put("active/evm/tasks/task-env-wins/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put("active/evm/tasks/task-env-wins/Makefile", f"BASE_CONTRACTS_COMMIT ?= {COMMIT_B}\n")
+
+        groups = MODULE.group_scripts_by_commit(self.repo, default_commit=COMMIT_A)
+        self.assertEqual(
+            groups,
+            {
+                COMMIT_A: ["tasks/task-env-wins/script/C.s.sol"],
+                COMMIT_B: [
+                    "tasks/task-env-empty/script/B.s.sol",
+                    "tasks/task-mk-only/script/A.s.sol",
+                ],
+            },
+        )
+
     def test_groups_by_commit_including_multi_network_and_fallback(self):
         self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
         self.put("active/evm/tasks/task-a/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
@@ -156,6 +232,25 @@ class ActiveEvmTasksTest(unittest.TestCase):
             ["fmt", "--check", "tasks/task-a/script/A.s.sol", "tasks/task-b/script/B.s.sol"],
         )
 
+    def test_fmt_covers_both_script_and_test_directories(self):
+        self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
+        self.put("active/evm/tasks/task-a/test/A.t.sol", "// A test\n")
+        self.put("active/evm/tasks/task-b/test/sub/B.t.sol", "// B test\n")
+        res = self.run_cli("fmt")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.forge_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            calls[0]["args"],
+            [
+                "fmt",
+                "--check",
+                "tasks/task-a/script/A.s.sol",
+                "tasks/task-a/test/A.t.sol",
+                "tasks/task-b/test/sub/B.t.sol",
+            ],
+        )
+
     def test_build_reuses_installed_commit_and_installs_each_other_pin_once(self):
         (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
         self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
@@ -184,6 +279,12 @@ class ActiveEvmTasksTest(unittest.TestCase):
             calls[2]["args"],
             ["build", "tasks/task-b/script/B.s.sol", "tasks/task-c/script/C.s.sol"],
         )
+        # Verify temp-dir layout during build and automatic cleanup afterward.
+        self.assertTrue(calls[2]["has_foundry_toml"])
+        self.assertTrue(calls[2]["has_lib_contracts"])
+        self.assertTrue(calls[2]["has_tasks"])
+        self.assertTrue(calls[2]["has_script"])
+        self.assertFalse(Path(calls[2]["cwd"]).exists())
 
     def test_build_propagates_forge_failure(self):
         (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
@@ -199,6 +300,144 @@ class ActiveEvmTasksTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 1)
         self.assertIn("compilation failed", res.stderr)
+
+    def test_isolated_task_extra_deps_and_apply_patches(self):
+        (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
+        trace_file = self.base / "make-trace.log"
+        self.put("active/evm/tasks/task-std/script/Std.s.sol", "// std\n")
+        self.put("active/evm/tasks/task-std/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+
+        self.put("active/evm/tasks/task-iso/script/Iso.s.sol", "// iso\n")
+        self.put("active/evm/tasks/task-iso/config/sepolia/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put(
+            "active/evm/tasks/task-iso/Makefile",
+            "ifneq ($(origin TASK_NETWORK),command line)\n"
+            "$(error TASK_NETWORK is required on command line)\n"
+            "endif\n"
+            "PROJECT_DIR := $(abspath ../..)\n"
+            ".PHONY: deps task-extra-deps apply-patches\n"
+            "deps: task-extra-deps apply-patches\n"
+            "task-extra-deps:\n"
+            f"\t@echo \"extra:$(PROJECT_DIR):$(TASK_NETWORK):$(MISE_EXEC)\" >> {trace_file}\n"
+            "\tcd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git github.com/OpenZeppelin/openzeppelin-contracts@abc123\n"
+            "apply-patches:\n"
+            f"\t@echo \"patch:$(PROJECT_DIR):$(TASK_NETWORK):$(MISE_EXEC)\" >> {trace_file}\n"
+            "\ttest -d $(PROJECT_DIR)/lib/contracts && touch $(PROJECT_DIR)/lib/contracts/.patched\n",
+        )
+
+        res = self.run_cli("build", "--default-commit", COMMIT_A, "--installed-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        calls = self.forge_calls()
+        # 0: standard task reuses active/evm
+        # 1: isolated task runs forge-deps in temp workspace
+        # 2: isolated task runs task-extra-deps in same temp workspace
+        # 3: isolated task runs forge build in same temp workspace
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(Path(calls[0]["cwd"]).resolve(), (self.repo / "active/evm").resolve())
+        self.assertEqual(calls[0]["args"], ["build", "tasks/task-std/script/Std.s.sol"])
+
+        iso_tmp = calls[1]["cwd"]
+        self.assertNotEqual(Path(iso_tmp).resolve(), (self.repo / "active/evm").resolve())
+        self.assertEqual(calls[1]["args"], ["install", "--no-git", f"github.com/base/contracts@{COMMIT_A}"])
+        self.assertEqual(calls[2]["cwd"], iso_tmp)
+        self.assertEqual(calls[2]["args"], ["install", "--no-git", "github.com/OpenZeppelin/openzeppelin-contracts@abc123"])
+        self.assertEqual(calls[3]["cwd"], iso_tmp)
+        self.assertEqual(calls[3]["args"], ["build", "tasks/task-iso/script/Iso.s.sol"])
+        self.assertFalse(Path(iso_tmp).exists())
+        self.assertFalse((self.repo / "active/evm/tasks/task-iso/out").exists())
+
+        trace = trace_file.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(trace), 2)
+        self.assertTrue(trace[0].startswith("extra:"))
+        self.assertTrue(trace[0].endswith(":sepolia:"))
+        self.assertTrue(trace[1].startswith("patch:"))
+        self.assertTrue(trace[1].endswith(":sepolia:"))
+
+    def test_isolated_task_local_foundry_toml(self):
+        (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
+        local_toml = '[profile.default]\nsrc = "script"\nlibs = ["../../lib"]\n'
+        self.put("active/evm/tasks/task-local/foundry.toml", local_toml)
+        self.put("active/evm/tasks/task-local/script/Deploy.s.sol", "// deploy\n")
+        self.put("active/evm/tasks/task-local/config/sepolia/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+
+        res = self.run_cli("build", "--default-commit", COMMIT_A, "--installed-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        calls = self.forge_calls()
+        self.assertEqual(len(calls), 2)
+        tmp_root = Path(calls[0]["cwd"])
+        self.assertEqual(calls[0]["args"], ["install", "--no-git", f"github.com/base/contracts@{COMMIT_A}"])
+
+        build_cwd = Path(calls[1]["cwd"])
+        self.assertEqual(build_cwd, tmp_root / "tasks/task-local")
+        self.assertEqual(calls[1]["args"], ["build", "script/Deploy.s.sol"])
+        self.assertEqual(calls[1]["foundry_toml"], local_toml)
+        self.assertTrue(calls[1]["has_lib_contracts"])
+        self.assertTrue(calls[1]["has_parent_lib_contracts"])
+        self.assertTrue(calls[1]["has_script"])
+        self.assertFalse(tmp_root.exists())
+        self.assertFalse((self.repo / "active/evm/tasks/task-local/out").exists())
+
+    def test_isolated_task_extra_deps_failure_propagates(self):
+        self.put("active/evm/tasks/task-fail/script/Fail.s.sol", "// fail\n")
+        self.put("active/evm/tasks/task-fail/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put(
+            "active/evm/tasks/task-fail/Makefile",
+            "task-extra-deps:\n\texit 2\n",
+        )
+        res = self.run_cli("build", "--default-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Failed to run task-extra-deps", res.stderr)
+
+    def test_check_subcommand_runs_fmt_then_build_and_propagates_failures(self):
+        (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
+        self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
+        self.put("active/evm/tasks/task-a/test/A.t.sol", "// A test\n")
+        self.put("active/evm/tasks/task-a/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+
+        ok = self.run_cli("check", "--default-commit", COMMIT_A, "--installed-commit", COMMIT_A)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        calls = self.forge_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["args"], ["fmt", "--check", "tasks/task-a/script/A.s.sol", "tasks/task-a/test/A.t.sol"])
+        self.assertEqual(calls[1]["args"], ["build", "tasks/task-a/script/A.s.sol"])
+
+        self.log.unlink()
+        fmt_fail = self.run_cli(
+            "check",
+            "--default-commit",
+            COMMIT_A,
+            "--installed-commit",
+            COMMIT_A,
+            env={"FAKE_FORGE_FAIL": "fmt"},
+        )
+        self.assertEqual(fmt_fail.returncode, 1)
+        self.assertIn("formatting check failed", fmt_fail.stderr)
+        # Build must not run if fmt failed.
+        self.assertEqual(len(self.forge_calls()), 1)
+
+        self.log.unlink()
+        build_fail = self.run_cli(
+            "check",
+            "--default-commit",
+            COMMIT_A,
+            "--installed-commit",
+            COMMIT_A,
+            env={"FAKE_FORGE_FAIL": "build"},
+        )
+        self.assertEqual(build_fail.returncode, 1)
+        self.assertIn("compilation failed", build_fail.stderr)
+        self.assertEqual(len(self.forge_calls()), 2)
+
+    def test_oserror_handled_cleanly_in_main(self):
+        (self.repo / "active/evm/foundry.toml").unlink()
+        self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
+        self.put("active/evm/tasks/task-a/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        res = self.run_cli("build", "--default-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("error:", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
 
 
 if __name__ == "__main__":
