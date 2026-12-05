@@ -36,7 +36,7 @@
       "executed_tx": "0xd30c0efbc607955d58ddc44d78df4d202b331a99e4347d0be899f6daf4d4427f"
     },
     "mainnet": {
-      "step": "authoring",
+      "step": "ready_to_sign",
       "pr": "https://github.com/base/contract-deployments/pull/837",
       "blocksec_ticket": null,
       "signatures": {
@@ -52,5 +52,5 @@
       "executed_tx": null
     }
   },
-  "last_updated": "2026-12-05T23:00:00Z"
+  "last_updated": "2026-12-05T23:15:00Z"
 }
