@@ -34,7 +34,23 @@
         }
       },
       "executed_tx": null
+    },
+    "mainnet": {
+      "step": "authoring",
+      "pr": "https://github.com/base/contract-deployments/pull/837",
+      "blocksec_ticket": null,
+      "signatures": {
+        "base-signer": {
+          "collected": 0,
+          "required": 3
+        },
+        "security-council-signer": {
+          "collected": 0,
+          "required": 8
+        }
+      },
+      "executed_tx": null
     }
   },
-  "last_updated": "2026-12-05T20:20:00Z"
+  "last_updated": "2026-12-05T20:45:00Z"
 }

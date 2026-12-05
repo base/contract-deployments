@@ -1,0 +1,108 @@
+{
+  "cmd": "FOUNDRY_SOLC_VERSION=0.8.15 FOUNDRY_OPTIMIZER=true FOUNDRY_OPTIMIZER_RUNS=999999 FOUNDRY_BYTECODE_HASH=none FOUNDRY_EVM_VERSION=cancun FOUNDRY_VIA_IR=false BASE_CONTRACTS_COMMIT=8c21f6d08a36b4059ae2bb8938f1e7e758a0e962 DISPUTE_GAME_FACTORY_PROXY=0x43edB88C4B80fDD2AdFF2412A7BebF9dF42cB40e GAME_TYPE=621 CURRENT_AGGREGATE_VERIFIER=0xc08b8fFAF04Abb1d7013B74a0E57Eccbd7fa5A70 AGGREGATE_VERIFIER_TEE_IMAGE_HASH=0x1d046f662cee9bcb549f0b2342cbea3c192c203ab1c16dfd15d110815a7e6c1c AGGREGATE_VERIFIER_ZK_RANGE_HASH=0x3318e30561fcda4d052a4546491cd1e97a6ed3b44f5b657257b064391962013c AGGREGATE_VERIFIER_ZK_AGGREGATE_HASH=0x003bf461ab9a4e62f8383ed7222d04278e95c1d8c0cf3efa8e02f4aa1d936aad PROXY_ADMIN_OWNER=0x7bB41C3008B3f03FE483B28b8DB90e19Cf07595c NEW_AGGREGATE_VERIFIER=0x25bc6CC6B8731D038d87c5Ca1cB707f16F927f46 mise exec -- forge script --rpc-url https://eth-mainnet.public.blastapi.io ../../standby/evm/tasks/update-verifier-hashes/script/UpdateVerifierHashes.s.sol:UpdateVerifierHashes --sig sign(address[]) [0x9855054731540A48b28990B63DcF4f33d8AE46A1] --sender 0xf9e320f3dA12E68af219d9E2A490Dd649f6B177c",
+  "ledgerId": 0,
+  "rpcUrl": "https://eth-mainnet.public.blastapi.io",
+  "expectedDomainAndMessageHashes": {
+    "address": "0x7bB41C3008B3f03FE483B28b8DB90e19Cf07595c",
+    "domainHash": "0x88aac3dc27cc1618ec43a87b3df21482acd24d172027ba3fbb5a5e625d895a0b",
+    "messageHash": "0x93406139b446a49b39bc08d49b734070c87c8bc044f6853c0429a21d0ad61384"
+  },
+  "stateOverrides": [
+    {
+      "name": "Proxy Admin Owner - Mainnet",
+      "address": "0x7bB41C3008B3f03FE483B28b8DB90e19Cf07595c",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "CB Coordinator Safe - Mainnet",
+      "address": "0x9855054731540A48b28990B63DcF4f33d8AE46A1",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        },
+        {
+          "key": "0xac96e6505fe7087163c6a57e0898b423a0949ad4d0e83df0d97dd8b44755b774",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Simulates an approval from msg.sender in order for the task simulation to succeed.",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "stateChanges": [
+    {
+      "name": "DisputeGameFactory - Mainnet",
+      "address": "0x43edB88C4B80fDD2AdFF2412A7BebF9dF42cB40e",
+      "changes": [
+        {
+          "key": "0x32912047a4c082de3e601c4b381c2aa6252270818a4be33442b17fb41b6cf7d6",
+          "before": "0x000000000000000000000000c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70",
+          "after": "0x00000000000000000000000025bc6cc6b8731d038d87c5ca1cb707f16f927f46",
+          "description": "Updates gameImpls[621] from 0xc08b8fFAF04Abb1d7013B74a0E57Eccbd7fa5A70 to 0x25bc6CC6B8731D038d87c5Ca1cB707f16F927f46, the same AggregateVerifier 0.3.0 with the base/base v1.5.7 TEE image hash and SP1 range and aggregation vkeys. Existing games are unchanged.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "Proxy Admin Owner - Mainnet",
+      "address": "0x7bB41C3008B3f03FE483B28b8DB90e19Cf07595c",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000017",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000018",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        },
+        {
+          "key": "0x26954ccb7d0d57a88da62a2f7a2c1f4d586a4dad2296dc3a1e3acd8777a46345",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Records the nested Safe approval of the verifier hash update transaction hash from the Coinbase coordinator Safe.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "CB Coordinator Safe - Mainnet",
+      "address": "0x9855054731540A48b28990B63DcF4f33d8AE46A1",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000025",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000026",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "balanceChanges": [],
+  "taskOriginConfig": {
+    "taskCreator": {
+      "commonName": "mihir.wadekar@coinbase.com"
+    }
+  },
+  "taskInputs": {
+    "algorithm": "sha256",
+    "digest": "7549455a7201b295fd3b0a20a92fd1c3d509b3e8d57b51a5551e89ece328abfb",
+    "files": {
+      "config/mainnet.env": "e3d72d05bd39ddcdff8dc34caefc026617771233442b8067142ad6850f1732a2",
+      "standby/evm/tasks/update-verifier-hashes/Makefile": "ef32b35e9b273e609b10acb875c3b812ad13c276b07e71c6185bf299641c0fd7",
+      "standby/evm/tasks/update-verifier-hashes/config/mainnet/.env": "6c301fc269f08cdeeecfaf853bb94871bd2238c8f0808d2ba7b2b873ddeae5d3",
+      "standby/evm/tasks/update-verifier-hashes/config/mainnet/addresses.json": "f390f158d573a2518b6dba64e3c23fc6d6b51354d9b9293cd4ace3153f1c9952",
+      "standby/evm/tasks/update-verifier-hashes/script/DeployAggregateVerifier.s.sol": "e5544eb86df2b1e76a1705ff346b996ea2b6cf8f6108efabb216436c35797c93",
+      "standby/evm/tasks/update-verifier-hashes/script/UpdateVerifierHashes.s.sol": "1b16b013ce1342bcf2e793c99520eb383f26f5cf921242dc4c0a22e74ac4c9b0"
+    }
+  }
+}
