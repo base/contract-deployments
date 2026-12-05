@@ -88,11 +88,6 @@
     }
   ],
   "balanceChanges": [],
-  "taskOriginConfig": {
-    "taskCreator": {
-      "commonName": "mihir.wadekar@coinbase.com"
-    }
-  },
   "taskInputs": {
     "algorithm": "sha256",
     "digest": "3a3ea38d6d78d27af2028c8965657c3b471a1862e726d40cfa36901b993ee3f6",
