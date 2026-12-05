@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "task": "update-verifier-hashes",
+  "kind": "standby",
+  "networks": {
+    "zeronet": {
+      "step": "authoring",
+      "pr": null,
+      "blocksec_ticket": null,
+      "signatures": {},
+      "executed_tx": null
+    },
+    "sepolia": {
+      "step": "authoring",
+      "pr": null,
+      "blocksec_ticket": null,
+      "signatures": {},
+      "executed_tx": null
+    },
+    "mainnet": {
+      "step": "authoring",
+      "pr": null,
+      "blocksec_ticket": null,
+      "signatures": {},
+      "executed_tx": null
+    }
+  },
+  "last_updated": "2026-12-05T14:15:31Z"
+}
