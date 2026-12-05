@@ -105,6 +105,7 @@ def probe_task_extra_deps(task_dir, override_mk, probe_project_dir, commit, netw
         "make",
         "-s",
         "-n",
+        "--no-print-directory",
         "-C",
         str(task_dir),
         "-f",
@@ -343,7 +344,8 @@ def build_tasks(repo, forge, default_commit="", installed_commit=""):
 
     active_evm = repo / "active/evm"
     forge_env = os.environ.copy()
-    forge_env.pop("TASK_NETWORK", None)
+    for var in ("TASK_NETWORK", "MAKEFLAGS", "MFLAGS", "MAKELEVEL"):
+        forge_env.pop(var, None)
     forge_dir = str(Path(forge).parent)
     forge_env["PATH"] = f"{forge_dir}{os.pathsep}{forge_env.get('PATH', '')}"
 

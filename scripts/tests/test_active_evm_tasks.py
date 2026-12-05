@@ -329,6 +329,34 @@ class ActiveEvmTasksTest(unittest.TestCase):
         self.assertEqual(Path(calls[0]["cwd"]).resolve(), (self.repo / "active/evm").resolve())
         self.assertEqual(calls[0]["args"], ["build", "tasks/task-std/script/Std.s.sol"])
 
+    def test_standard_task_ignores_inherited_makeflags_during_probe(self):
+        (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
+        self.put("active/evm/tasks/task-std/script/Std.s.sol", "// std\n")
+        self.put("active/evm/tasks/task-std/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put(
+            "active/evm/tasks/task-std/Makefile",
+            "include ../../../../Makefile\n"
+            "ifneq ($(origin TASK_NETWORK),command line)\n"
+            "$(error TASK_NETWORK is required on command line)\n"
+            "endif\n"
+            "include config/$(TASK_NETWORK)/.env\n",
+        )
+
+        res = self.run_cli(
+            "build",
+            "--default-commit",
+            COMMIT_A,
+            "--installed-commit",
+            COMMIT_A,
+            env={"MAKEFLAGS": "-w", "MAKELEVEL": "1"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.forge_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(Path(calls[0]["cwd"]).resolve(), (self.repo / "active/evm").resolve())
+        self.assertEqual(calls[0]["args"], ["build", "tasks/task-std/script/Std.s.sol"])
+        self.assertNotIn("in isolated workspace", res.stdout)
+
     def test_isolated_task_extra_deps_and_apply_patches(self):
         (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
         trace_file = self.base / "make-trace.log"
