@@ -5,25 +5,25 @@
   "networks": {
     "zeronet": {
       "step": "authoring",
-      "pr": null,
+      "pr": "https://github.com/base/contract-deployments/pull/837",
       "blocksec_ticket": null,
       "signatures": {},
       "executed_tx": null
     },
     "sepolia": {
       "step": "authoring",
-      "pr": null,
+      "pr": "https://github.com/base/contract-deployments/pull/837",
       "blocksec_ticket": null,
       "signatures": {},
       "executed_tx": null
     },
     "mainnet": {
       "step": "authoring",
-      "pr": null,
+      "pr": "https://github.com/base/contract-deployments/pull/837",
       "blocksec_ticket": null,
       "signatures": {},
       "executed_tx": null
     }
   },
-  "last_updated": "2026-12-05T14:15:31Z"
+  "last_updated": "2026-12-05T14:35:00Z"
 }
