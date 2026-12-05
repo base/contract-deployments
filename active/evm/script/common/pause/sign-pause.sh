@@ -7,7 +7,7 @@ fail() {
     exit 1
 }
 
-for variable in TASK_NETWORK L1_RPC_URL INCIDENT_MULTISIG SYSTEM_CONFIG LEDGER_ACCOUNT MISE; do
+for variable in TASK_NETWORK L1_RPC_URL INCIDENT_MULTISIG SYSTEM_CONFIG LEDGER_ACCOUNT MISE PAUSE_TOOL_BIN; do
     [[ -n ${!variable:-} ]] || fail "$variable is required"
 done
 [[ $TASK_NETWORK =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail "Invalid TASK_NETWORK"
@@ -44,8 +44,8 @@ cast() {
 }
 trap 'recovery' ERR
 
-goroot=$(mise_exec go env GOROOT)
-[[ -n $goroot && -x $goroot/bin/eip712sign ]] || fail "Missing GOROOT/bin/eip712sign. Run make TASK_NETWORK=$TASK_NETWORK deps-pause."
+eip712sign="$PAUSE_TOOL_BIN/eip712sign"
+[[ -x $eip712sign ]] || fail "Missing $eip712sign. Run make TASK_NETWORK=$TASK_NETWORK deps-pause."
 start_nonce_hex=$(cast call "$INCIDENT_MULTISIG" 'nonce()' --rpc-url "$L1_RPC_URL")
 start_nonce=$(cast to-dec "$start_nonce_hex")
 [[ $start_nonce =~ ^(0|[1-9][0-9]{0,17})$ ]] || fail "Safe nonce is not a supported nonnegative integer"
@@ -93,7 +93,7 @@ for ((i = 0; i < 20; i++)); do
                 fi
             fi
             printf 'Approve nonce %s on the Ledger, attempt %s/3.\n' "$nonce" "$attempt"
-            if mise_exec "$goroot/bin/eip712sign" --ledger --hd-paths "m/44'/60'/$LEDGER_ACCOUNT'/0/0" \
+            if "$eip712sign" --ledger --hd-paths "m/44'/60'/$LEDGER_ACCOUNT'/0/0" \
                 -data "$signing_data" > "$state/sign-output" 2> "$state/sign-errors"; then
                 signer=$(awk '/^Signer:/ {print $2}' "$state/sign-output")
                 sig=$(awk '/^Signature:/ {print $2}' "$state/sign-output")
