@@ -1,6 +1,6 @@
 # Rotate verifier hashes on zeronet
 
-Status: READY TO SIGN
+Status: [EXECUTED](https://hoodi.etherscan.io/tx/0x3a1213a45110aaec104ea9f3e67770721efd1e6563f589821afe12cf1a581dbe)
 
 ## Description
 
