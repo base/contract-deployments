@@ -13,9 +13,19 @@ import tempfile
 
 ENV_COMMIT_RE = re.compile(r"^(?:export\s+)?BASE_CONTRACTS_COMMIT\s*[:?]?=\s*(.*)$")
 VALID_COMMIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
-MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9_.\-/ ]+?)\s*:(?!=)")
-EXTRA_DEP_TARGETS = ("task-extra-deps", "apply-patches")
 ISOLATED_SKIP_ENTRIES = frozenset({"foundry.toml", "out", "cache", "broadcast", "records", "lib"})
+DEPS_OVERRIDE_MAKEFILE = (
+    ".PHONY: deps bootstrap-mise install-eip712sign clean-lib forge-deps\n"
+    "deps:\n"
+    "bootstrap-mise:\n"
+    "\t@:\n"
+    "install-eip712sign:\n"
+    "\t@:\n"
+    "clean-lib:\n"
+    "\t@:\n"
+    "forge-deps:\n"
+    "\t@:\n"
+)
 
 
 def parse_contracts_commit(env_path, *, top_level_only=False):
@@ -79,27 +89,51 @@ def task_scripts(repo):
     return task_sol_files(repo, subdirs=("script",))
 
 
-def task_makefile_targets(task_dir):
-    """Return ordered extra dependency Make targets declared by task_dir/Makefile."""
-    makefile = task_dir / "Makefile"
-    if not makefile.is_file():
-        return ()
-    declared = set()
-    for raw_line in makefile.read_text(encoding="utf-8").splitlines():
-        if not raw_line or raw_line[0] in ("#", "\t", " "):
-            continue
-        match = MAKE_TARGET_RE.match(raw_line)
-        if not match:
-            continue
-        targets = match.group(1).split()
-        for target in EXTRA_DEP_TARGETS:
-            if target in targets:
-                declared.add(target)
-    return tuple(target for target in EXTRA_DEP_TARGETS if target in declared)
+def normalize_deps_plan(output):
+    """Return non-trivial recipe lines from dry-run `make -s -n ... deps` output."""
+    lines = [
+        line.strip()
+        for line in output.splitlines()
+        if line.strip() not in ("", ":", "@:")
+    ]
+    return "\n".join(lines)
+
+
+def probe_task_extra_deps(task_dir, override_mk, probe_project_dir, commit, network, forge_env):
+    """Probe effective extra `deps` recipe lines for task_dir using a stubbed override makefile."""
+    cmd = [
+        "make",
+        "-s",
+        "-n",
+        "-C",
+        str(task_dir),
+        "-f",
+        "Makefile",
+        "-f",
+        str(override_mk),
+        "deps",
+        f"PROJECT_DIR={probe_project_dir}",
+        f"BASE_CONTRACTS_COMMIT={commit}",
+        "MISE_EXEC=",
+    ]
+    if network:
+        cmd.append(f"TASK_NETWORK={network}")
+    result = subprocess.run(cmd, env=forge_env, capture_output=True, text=True)
+    if result.returncode != 0:
+        target_desc = f"{task_dir.name} ({network})" if network else task_dir.name
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(
+            f"Failed to probe Makefile deps for {target_desc} (exit {result.returncode}): {detail}"
+        )
+    return normalize_deps_plan(result.stdout)
 
 
 def resolve_task_commits(task_dir, default=""):
-    """Return sorted [(commit, network_or_none)] pairs for a task."""
+    """Return sorted [(commit, networks)] pairs for a task."""
+    default = default.strip()
+    if default:
+        validate_commit(default, "default BASE_CONTRACTS_COMMIT")
+
     config_dir = task_dir / "config"
     env_files = (
         sorted(p for p in config_dir.glob("*/.env") if p.is_file())
@@ -120,14 +154,14 @@ def resolve_task_commits(task_dir, default=""):
                     makefile_commit = validate_commit(pinned, makefile)
         return makefile_commit or default or None
 
-    commit_networks = {}
+    commit_networks = defaultdict(set)
     if not env_files:
         commit = fallback_commit()
         if not commit:
             raise ValueError(
                 f"{task_dir.name}: no config/*/.env found and no default BASE_CONTRACTS_COMMIT set"
             )
-        commit_networks[commit] = None
+        commit_networks[commit] = set()
     else:
         for env_file in env_files:
             network = env_file.parent.name
@@ -140,23 +174,9 @@ def resolve_task_commits(task_dir, default=""):
                     raise ValueError(
                         f"{env_file}: BASE_CONTRACTS_COMMIT is unset and no default BASE_CONTRACTS_COMMIT set"
                     )
-            commit_networks.setdefault(commit, network)
+            commit_networks[commit].add(network)
 
-    return sorted(commit_networks.items())
-
-
-def group_scripts_by_commit(repo, default_commit=""):
-    """Group active task Solidity script paths (relative to active/evm) by BASE_CONTRACTS_COMMIT."""
-    default = default_commit.strip()
-    if default:
-        validate_commit(default, "default BASE_CONTRACTS_COMMIT")
-
-    groups = defaultdict(list)
-    for task_dir, scripts in task_scripts(repo):
-        for commit, _ in resolve_task_commits(task_dir, default=default):
-            groups[commit].extend(scripts)
-
-    return {commit: sorted(set(paths)) for commit, paths in sorted(groups.items())}
+    return [(commit, sorted(networks)) for commit, networks in sorted(commit_networks.items())]
 
 
 def resolve_forge(repo, override=None):
@@ -225,11 +245,21 @@ def run_forge_deps(repo, tmp, commit, forge_env):
 
 
 def build_isolated_task(
-    repo, forge, forge_env, task_dir, scripts, commit, network, extra_targets, has_local_foundry
+    repo,
+    forge,
+    forge_env,
+    override_mk,
+    task_dir,
+    scripts,
+    commit,
+    network,
+    run_extra_deps,
+    has_local_foundry,
 ):
     active_evm = repo / "active/evm"
+    net_desc = f" ({network})" if network else ""
     print(
-        f"==> Compiling {len(scripts)} active task script(s) for {task_dir.name} "
+        f"==> Compiling {len(scripts)} active task script(s) for {task_dir.name}{net_desc} "
         f"in isolated workspace against base/contracts@{commit}",
         flush=True,
     )
@@ -246,14 +276,19 @@ def build_isolated_task(
         if rc != 0:
             return rc
 
-        for target in extra_targets:
-            print(f"==> Running make {target} for {task_dir.name}", flush=True)
+        if run_extra_deps:
+            print(f"==> Running make deps for {task_dir.name}{net_desc}", flush=True)
             cmd = [
                 "make",
                 "-C",
                 str(task_dir),
-                target,
+                "-f",
+                "Makefile",
+                "-f",
+                str(override_mk),
+                "deps",
                 f"PROJECT_DIR={tmp}",
+                f"BASE_CONTRACTS_COMMIT={commit}",
                 "MISE_EXEC=",
             ]
             if network:
@@ -261,7 +296,7 @@ def build_isolated_task(
             step = subprocess.run(cmd, env=forge_env)
             if step.returncode != 0:
                 print(
-                    f"::error::Failed to run {target} for {task_dir.name} (base/contracts@{commit}).",
+                    f"::error::Failed to run deps for {task_dir.name}{net_desc} (base/contracts@{commit}).",
                     file=sys.stderr,
                 )
                 return step.returncode
@@ -286,7 +321,7 @@ def build_isolated_task(
 
         if result.returncode != 0:
             print(
-                f"::error::Active task Solidity compilation failed for {task_dir.name} (base/contracts@{commit}).",
+                f"::error::Active task Solidity compilation failed for {task_dir.name}{net_desc} (base/contracts@{commit}).",
                 file=sys.stderr,
             )
             return result.returncode
@@ -306,69 +341,106 @@ def build_tasks(repo, forge, default_commit="", installed_commit=""):
         print("No active EVM task Solidity scripts to compile.")
         return 0
 
-    standard_groups = defaultdict(list)
-    isolated_builds = []
-    for task_dir, scripts in discovered:
-        extra_targets = task_makefile_targets(task_dir)
-        has_local_foundry = (task_dir / "foundry.toml").is_file()
-        commits = resolve_task_commits(task_dir, default=default)
-        if extra_targets or has_local_foundry:
-            for commit, network in commits:
-                isolated_builds.append(
-                    (task_dir, scripts, commit, network, extra_targets, has_local_foundry)
-                )
-        else:
-            for commit, _ in commits:
-                standard_groups[commit].extend(scripts)
-
     active_evm = repo / "active/evm"
     forge_env = os.environ.copy()
+    forge_env.pop("TASK_NETWORK", None)
     forge_dir = str(Path(forge).parent)
     forge_env["PATH"] = f"{forge_dir}{os.pathsep}{forge_env.get('PATH', '')}"
 
-    ordered_commits = sorted(standard_groups, key=lambda c: (c != installed, c))
-    for commit in ordered_commits:
-        files = sorted(set(standard_groups[commit]))
-        print(f"==> Compiling {len(files)} active task script(s) against base/contracts@{commit}", flush=True)
-        for path in files:
-            print(f"    {path}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="active-evm-make-") as make_tmp_name:
+        make_tmp = Path(make_tmp_name)
+        override_mk = make_tmp / "deps-override.mk"
+        override_mk.write_text(DEPS_OVERRIDE_MAKEFILE, encoding="utf-8")
+        probe_project_dir = make_tmp / "project"
 
-        if installed and commit == installed and (active_evm / "lib/contracts").is_dir():
-            result = subprocess.run([forge, "build", *files], cwd=active_evm)
-        else:
-            with tempfile.TemporaryDirectory(prefix="active-evm-build-") as tmp_name:
-                tmp = Path(tmp_name)
-                shutil.copy2(active_evm / "foundry.toml", tmp / "foundry.toml")
-                (tmp / "tasks").symlink_to(active_evm / "tasks")
-                if (active_evm / "script").is_dir():
-                    (tmp / "script").symlink_to(active_evm / "script")
+        standard_groups = defaultdict(list)
+        isolated_builds = []
+        for task_dir, scripts in discovered:
+            has_local_foundry = (task_dir / "foundry.toml").is_file()
+            has_makefile = (task_dir / "Makefile").is_file()
+            commits = resolve_task_commits(task_dir, default=default)
 
-                rc = run_forge_deps(repo, tmp, commit, forge_env)
-                if rc != 0:
-                    return rc
-                result = subprocess.run([forge, "build", *files], cwd=tmp)
+            commit_plans = []
+            has_extra_deps = False
+            for commit, networks in commits:
+                non_empty_networks = []
+                if has_makefile:
+                    seen_plans = set()
+                    for network in networks or [None]:
+                        plan = probe_task_extra_deps(
+                            task_dir,
+                            override_mk,
+                            probe_project_dir,
+                            commit,
+                            network,
+                            forge_env,
+                        )
+                        if plan and plan not in seen_plans:
+                            seen_plans.add(plan)
+                            non_empty_networks.append(network)
+                if non_empty_networks:
+                    has_extra_deps = True
+                commit_plans.append((commit, non_empty_networks))
 
-        if result.returncode != 0:
-            print(
-                f"::error::Active task Solidity compilation failed for base/contracts@{commit}.",
-                file=sys.stderr,
+            if has_extra_deps or has_local_foundry:
+                for commit, non_empty_networks in commit_plans:
+                    if non_empty_networks:
+                        for network in non_empty_networks:
+                            isolated_builds.append(
+                                (task_dir, scripts, commit, network, True, has_local_foundry)
+                            )
+                    else:
+                        isolated_builds.append(
+                            (task_dir, scripts, commit, None, False, has_local_foundry)
+                        )
+            else:
+                for commit, _ in commits:
+                    standard_groups[commit].extend(scripts)
+
+        ordered_commits = sorted(standard_groups, key=lambda c: (c != installed, c))
+        for commit in ordered_commits:
+            files = sorted(set(standard_groups[commit]))
+            print(f"==> Compiling {len(files)} active task script(s) against base/contracts@{commit}", flush=True)
+            for path in files:
+                print(f"    {path}", flush=True)
+
+            if installed and commit == installed and (active_evm / "lib/contracts").is_dir():
+                result = subprocess.run([forge, "build", *files], cwd=active_evm)
+            else:
+                with tempfile.TemporaryDirectory(prefix="active-evm-build-") as tmp_name:
+                    tmp = Path(tmp_name)
+                    shutil.copy2(active_evm / "foundry.toml", tmp / "foundry.toml")
+                    (tmp / "tasks").symlink_to(active_evm / "tasks")
+                    if (active_evm / "script").is_dir():
+                        (tmp / "script").symlink_to(active_evm / "script")
+
+                    rc = run_forge_deps(repo, tmp, commit, forge_env)
+                    if rc != 0:
+                        return rc
+                    result = subprocess.run([forge, "build", *files], cwd=tmp)
+
+            if result.returncode != 0:
+                print(
+                    f"::error::Active task Solidity compilation failed for base/contracts@{commit}.",
+                    file=sys.stderr,
+                )
+                return result.returncode
+
+        for task_dir, scripts, commit, network, run_extra_deps, has_local_foundry in isolated_builds:
+            rc = build_isolated_task(
+                repo,
+                forge,
+                forge_env,
+                override_mk,
+                task_dir,
+                scripts,
+                commit,
+                network,
+                run_extra_deps,
+                has_local_foundry,
             )
-            return result.returncode
-
-    for task_dir, scripts, commit, network, extra_targets, has_local_foundry in isolated_builds:
-        rc = build_isolated_task(
-            repo,
-            forge,
-            forge_env,
-            task_dir,
-            scripts,
-            commit,
-            network,
-            extra_targets,
-            has_local_foundry,
-        )
-        if rc != 0:
-            return rc
+            if rc != 0:
+                return rc
 
     return 0
 

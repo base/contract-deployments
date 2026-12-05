@@ -67,6 +67,14 @@ class ActiveEvmTasksTest(unittest.TestCase):
         (self.repo / "active/evm/script").mkdir(parents=True)
         (self.repo / "active/evm/foundry.toml").write_text("[profile.default]\n", encoding="utf-8")
         (self.repo / "Makefile").write_text(
+            ".PHONY: deps bootstrap-mise install-eip712sign clean-lib forge-deps\n"
+            "deps: bootstrap-mise install-eip712sign clean-lib forge-deps\n"
+            "bootstrap-mise:\n"
+            "\t@echo 'UNEXPECTED bootstrap-mise' >&2; exit 99\n"
+            "install-eip712sign:\n"
+            "\t@echo 'UNEXPECTED install-eip712sign' >&2; exit 99\n"
+            "clean-lib:\n"
+            "\t@echo 'UNEXPECTED clean-lib' >&2; exit 99\n"
             "forge-deps:\n"
             "\tcd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git github.com/base/contracts@$(BASE_CONTRACTS_COMMIT)\n",
             encoding="utf-8",
@@ -153,71 +161,70 @@ class ActiveEvmTasksTest(unittest.TestCase):
 
     def test_makefile_commit_fallback_precedence(self):
         # No config/*/.env -> Makefile pin used instead of default_commit.
+        task_mk_only = self.repo / "active/evm/tasks/task-mk-only"
         self.put("active/evm/tasks/task-mk-only/script/A.s.sol", "// A\n")
         self.put("active/evm/tasks/task-mk-only/Makefile", f"BASE_CONTRACTS_COMMIT := {COMMIT_B}\n")
+        self.assertEqual(MODULE.resolve_task_commits(task_mk_only, default=COMMIT_A), [(COMMIT_B, [])])
 
         # config/*/.env exists without commit -> Makefile ?= pin used before default_commit.
+        task_env_empty = self.repo / "active/evm/tasks/task-env-empty"
         self.put("active/evm/tasks/task-env-empty/script/B.s.sol", "// B\n")
         self.put("active/evm/tasks/task-env-empty/config/zeronet/.env", "OTHER=1\n")
         self.put("active/evm/tasks/task-env-empty/Makefile", f"BASE_CONTRACTS_COMMIT ?= {COMMIT_B}\n")
+        self.assertEqual(
+            MODULE.resolve_task_commits(task_env_empty, default=COMMIT_A),
+            [(COMMIT_B, ["zeronet"])],
+        )
 
         # config/*/.env pin overrides Makefile pin.
+        task_env_wins = self.repo / "active/evm/tasks/task-env-wins"
         self.put("active/evm/tasks/task-env-wins/script/C.s.sol", "// C\n")
         self.put("active/evm/tasks/task-env-wins/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
         self.put("active/evm/tasks/task-env-wins/Makefile", f"BASE_CONTRACTS_COMMIT ?= {COMMIT_B}\n")
-
-        groups = MODULE.group_scripts_by_commit(self.repo, default_commit=COMMIT_A)
         self.assertEqual(
-            groups,
-            {
-                COMMIT_A: ["tasks/task-env-wins/script/C.s.sol"],
-                COMMIT_B: [
-                    "tasks/task-env-empty/script/B.s.sol",
-                    "tasks/task-mk-only/script/A.s.sol",
-                ],
-            },
+            MODULE.resolve_task_commits(task_env_wins, default=COMMIT_A),
+            [(COMMIT_A, ["zeronet"])],
         )
 
-    def test_groups_by_commit_including_multi_network_and_fallback(self):
+    def test_resolve_task_commits_returns_all_networks_and_fallbacks(self):
+        task_a = self.repo / "active/evm/tasks/task-a"
         self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
         self.put("active/evm/tasks/task-a/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
         self.put("active/evm/tasks/task-a/config/sepolia/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.assertEqual(
+            MODULE.resolve_task_commits(task_a, default=COMMIT_B),
+            [(COMMIT_A, ["sepolia", "zeronet"])],
+        )
 
+        task_b = self.repo / "active/evm/tasks/task-b"
         self.put("active/evm/tasks/task-b/script/B1.s.sol", "// B1\n")
-        self.put("active/evm/tasks/task-b/script/sub/B2.s.sol", "// B2\n")
         self.put("active/evm/tasks/task-b/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_B}\n")
         self.put("active/evm/tasks/task-b/config/sepolia/.env", "BASE_CONTRACTS_COMMIT=\n")
-
-        self.put("active/evm/tasks/task-c/script/C.s.sol", "// C\n")
-
-        groups = MODULE.group_scripts_by_commit(self.repo, default_commit=COMMIT_A)
         self.assertEqual(
-            groups,
-            {
-                COMMIT_A: [
-                    "tasks/task-a/script/A.s.sol",
-                    "tasks/task-b/script/B1.s.sol",
-                    "tasks/task-b/script/sub/B2.s.sol",
-                    "tasks/task-c/script/C.s.sol",
-                ],
-                COMMIT_B: [
-                    "tasks/task-b/script/B1.s.sol",
-                    "tasks/task-b/script/sub/B2.s.sol",
-                ],
-            },
+            MODULE.resolve_task_commits(task_b, default=COMMIT_A),
+            [(COMMIT_A, ["sepolia"]), (COMMIT_B, ["zeronet"])],
+        )
+
+        task_c = self.repo / "active/evm/tasks/task-c"
+        self.put("active/evm/tasks/task-c/script/C.s.sol", "// C\n")
+        self.assertEqual(
+            MODULE.resolve_task_commits(task_c, default=COMMIT_A),
+            [(COMMIT_A, [])],
         )
 
     def test_unset_commit_without_default_errors(self):
+        task_a = self.repo / "active/evm/tasks/task-a"
         self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
         self.put("active/evm/tasks/task-a/config/zeronet/.env", "BASE_CONTRACTS_COMMIT=\n")
         with self.assertRaisesRegex(ValueError, "BASE_CONTRACTS_COMMIT is unset"):
-            MODULE.group_scripts_by_commit(self.repo, default_commit="")
+            MODULE.resolve_task_commits(task_a, default="")
 
     def test_invalid_commit_rejected(self):
+        task_a = self.repo / "active/evm/tasks/task-a"
         self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
         self.put("active/evm/tasks/task-a/config/zeronet/.env", "BASE_CONTRACTS_COMMIT=$(rm -rf /)\n")
         with self.assertRaisesRegex(ValueError, "invalid BASE_CONTRACTS_COMMIT"):
-            MODULE.group_scripts_by_commit(self.repo, default_commit=COMMIT_A)
+            MODULE.resolve_task_commits(task_a, default=COMMIT_A)
 
     def test_fmt_runs_on_all_active_task_scripts(self):
         self.put("active/evm/tasks/task-a/script/A.s.sol", "// A\n")
@@ -301,6 +308,27 @@ class ActiveEvmTasksTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("compilation failed", res.stderr)
 
+    def test_standard_task_with_root_makefile_reuses_installed_commit(self):
+        (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
+        self.put("active/evm/tasks/task-std/script/Std.s.sol", "// std\n")
+        self.put("active/evm/tasks/task-std/config/sepolia/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put("active/evm/tasks/task-std/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put(
+            "active/evm/tasks/task-std/Makefile",
+            "include ../../../../Makefile\n"
+            "ifneq ($(origin TASK_NETWORK),command line)\n"
+            "$(error TASK_NETWORK is required on command line)\n"
+            "endif\n"
+            "include config/$(TASK_NETWORK)/.env\n",
+        )
+
+        res = self.run_cli("build", "--default-commit", COMMIT_A, "--installed-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.forge_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(Path(calls[0]["cwd"]).resolve(), (self.repo / "active/evm").resolve())
+        self.assertEqual(calls[0]["args"], ["build", "tasks/task-std/script/Std.s.sol"])
+
     def test_isolated_task_extra_deps_and_apply_patches(self):
         (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
         trace_file = self.base / "make-trace.log"
@@ -311,6 +339,7 @@ class ActiveEvmTasksTest(unittest.TestCase):
         self.put("active/evm/tasks/task-iso/config/sepolia/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
         self.put(
             "active/evm/tasks/task-iso/Makefile",
+            "include ../../../../Makefile\n"
             "ifneq ($(origin TASK_NETWORK),command line)\n"
             "$(error TASK_NETWORK is required on command line)\n"
             "endif\n"
@@ -331,7 +360,7 @@ class ActiveEvmTasksTest(unittest.TestCase):
         calls = self.forge_calls()
         # 0: standard task reuses active/evm
         # 1: isolated task runs forge-deps in temp workspace
-        # 2: isolated task runs task-extra-deps in same temp workspace
+        # 2: isolated task runs stubbed make deps (task-extra-deps + apply-patches) in same temp workspace
         # 3: isolated task runs forge build in same temp workspace
         self.assertEqual(len(calls), 4)
         self.assertEqual(Path(calls[0]["cwd"]).resolve(), (self.repo / "active/evm").resolve())
@@ -353,6 +382,93 @@ class ActiveEvmTasksTest(unittest.TestCase):
         self.assertTrue(trace[0].endswith(":sepolia:"))
         self.assertTrue(trace[1].startswith("patch:"))
         self.assertTrue(trace[1].endswith(":sepolia:"))
+
+    def test_isolated_task_conditional_direct_deps_on_later_network(self):
+        trace_file = self.base / "conditional-direct.log"
+        self.put("active/evm/tasks/task-cond/script/Upgrade.s.sol", "// upgrade\n")
+        self.put("active/evm/tasks/task-cond/config/alpha/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put(
+            "active/evm/tasks/task-cond/config/zeta/.env",
+            f"BASE_CONTRACTS_COMMIT={COMMIT_A}\nUPGRADE_SCRIPT_NAME=ExecuteWithAllL2Predeploys\n",
+        )
+        self.put(
+            "active/evm/tasks/task-cond/Makefile",
+            "include ../../../../Makefile\n"
+            "ifneq ($(origin TASK_NETWORK),command line)\n"
+            "$(error TASK_NETWORK is required on command line)\n"
+            "endif\n"
+            "PROJECT_DIR := $(abspath ../..)\n"
+            "include config/$(TASK_NETWORK)/.env\n"
+            "ifeq ($(UPGRADE_SCRIPT_NAME),ExecuteWithAllL2Predeploys)\n"
+            "clean-lib: bootstrap-mise install-eip712sign\n"
+            "forge-deps: clean-lib\n"
+            "deps:\n"
+            f"\t@echo \"direct:$(TASK_NETWORK)\" >> {trace_file}\n"
+            "\tcd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git github.com/OpenZeppelin/openzeppelin-contracts@abc123\n"
+            "endif\n",
+        )
+
+        res = self.run_cli("build", "--default-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        calls = self.forge_calls()
+        # Only zeta's non-empty deps plan runs (not alpha's empty plan): forge-deps, OZ install, forge build.
+        self.assertEqual(len(calls), 3)
+        iso_tmp = calls[0]["cwd"]
+        self.assertEqual(calls[0]["args"], ["install", "--no-git", f"github.com/base/contracts@{COMMIT_A}"])
+        self.assertEqual(calls[1]["cwd"], iso_tmp)
+        self.assertEqual(calls[1]["args"], ["install", "--no-git", "github.com/OpenZeppelin/openzeppelin-contracts@abc123"])
+        self.assertEqual(calls[2]["cwd"], iso_tmp)
+        self.assertEqual(calls[2]["args"], ["build", "tasks/task-cond/script/Upgrade.s.sol"])
+        self.assertEqual(trace_file.read_text(encoding="utf-8").splitlines(), ["direct:zeta"])
+
+    def test_isolated_task_deduplicates_distinct_conditional_deps_plans(self):
+        trace_file = self.base / "dedup-plans.log"
+        self.put("active/evm/tasks/task-cobalt/script/Cobalt.s.sol", "// cobalt\n")
+        self.put(
+            "active/evm/tasks/task-cobalt/config/mainnet/.env",
+            f"BASE_CONTRACTS_COMMIT={COMMIT_A}\nAPPLY_MAX_GAS_LIMIT_PATCH=false\n",
+        )
+        self.put("active/evm/tasks/task-cobalt/config/sepolia/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put("active/evm/tasks/task-cobalt/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put(
+            "active/evm/tasks/task-cobalt/Makefile",
+            "include ../../../../Makefile\n"
+            "ifndef TASK_NETWORK\n"
+            "$(error TASK_NETWORK is required)\n"
+            "endif\n"
+            "PROJECT_DIR := $(abspath ../..)\n"
+            "include config/$(TASK_NETWORK)/.env\n"
+            ".PHONY: deps task-extra-deps apply-patches\n"
+            "deps: task-extra-deps\n"
+            "ifneq ($(APPLY_MAX_GAS_LIMIT_PATCH),false)\n"
+            "deps: apply-patches\n"
+            "endif\n"
+            "task-extra-deps:\n"
+            f"\t@echo \"extra\" >> {trace_file}\n"
+            "\tcd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git github.com/OpenZeppelin/openzeppelin-contracts@abc123\n"
+            "apply-patches:\n"
+            f"\t@echo \"patch\" >> {trace_file}\n"
+            "\ttest -d $(PROJECT_DIR)/lib/contracts && touch $(PROJECT_DIR)/lib/contracts/.patched\n",
+        )
+
+        res = self.run_cli("build", "--default-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        calls = self.forge_calls()
+        # Distinct plans: mainnet (extra only) + sepolia (extra + patch); zeronet deduplicates with sepolia.
+        self.assertEqual(len(calls), 6)
+        self.assertEqual(calls[0]["args"], ["install", "--no-git", f"github.com/base/contracts@{COMMIT_A}"])
+        self.assertEqual(calls[1]["args"], ["install", "--no-git", "github.com/OpenZeppelin/openzeppelin-contracts@abc123"])
+        self.assertEqual(calls[2]["args"], ["build", "tasks/task-cobalt/script/Cobalt.s.sol"])
+        self.assertEqual(calls[3]["args"], ["install", "--no-git", f"github.com/base/contracts@{COMMIT_A}"])
+        self.assertEqual(calls[4]["args"], ["install", "--no-git", "github.com/OpenZeppelin/openzeppelin-contracts@abc123"])
+        self.assertEqual(calls[5]["args"], ["build", "tasks/task-cobalt/script/Cobalt.s.sol"])
+        self.assertNotEqual(calls[0]["cwd"], calls[3]["cwd"])
+        self.assertEqual(trace_file.read_text(encoding="utf-8").splitlines(), ["extra", "extra", "patch"])
+        self.assertIn("(mainnet)", res.stdout)
+        self.assertIn("(sepolia)", res.stdout)
+        self.assertNotIn("(zeronet)", res.stdout)
 
     def test_isolated_task_local_foundry_toml(self):
         (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
@@ -384,11 +500,20 @@ class ActiveEvmTasksTest(unittest.TestCase):
         self.put("active/evm/tasks/task-fail/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
         self.put(
             "active/evm/tasks/task-fail/Makefile",
-            "task-extra-deps:\n\texit 2\n",
+            "deps: task-extra-deps\ntask-extra-deps:\n\texit 2\n",
         )
         res = self.run_cli("build", "--default-commit", COMMIT_A)
         self.assertEqual(res.returncode, 2)
-        self.assertIn("Failed to run task-extra-deps", res.stderr)
+        self.assertIn("Failed to run deps", res.stderr)
+
+    def test_makefile_probe_failure_handled_cleanly(self):
+        self.put("active/evm/tasks/task-badmk/script/Bad.s.sol", "// bad\n")
+        self.put("active/evm/tasks/task-badmk/config/zeronet/.env", f"BASE_CONTRACTS_COMMIT={COMMIT_A}\n")
+        self.put("active/evm/tasks/task-badmk/Makefile", "$(error broken makefile)\n")
+        res = self.run_cli("build", "--default-commit", COMMIT_A)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("Failed to probe Makefile deps for task-badmk (zeronet)", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
 
     def test_check_subcommand_runs_fmt_then_build_and_propagates_failures(self):
         (self.repo / "active/evm/lib/contracts").mkdir(parents=True)
