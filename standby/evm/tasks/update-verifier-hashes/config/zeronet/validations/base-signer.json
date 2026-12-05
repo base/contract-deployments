@@ -1,0 +1,104 @@
+{
+  "cmd": "FOUNDRY_SOLC_VERSION=0.8.15 FOUNDRY_OPTIMIZER=true FOUNDRY_OPTIMIZER_RUNS=999999 FOUNDRY_BYTECODE_HASH=none FOUNDRY_EVM_VERSION=cancun FOUNDRY_VIA_IR=false BASE_CONTRACTS_COMMIT=8c21f6d08a36b4059ae2bb8938f1e7e758a0e962 DISPUTE_GAME_FACTORY_PROXY=0xd930e0cebd52d7c77b8f900de242e818506c5474 GAME_TYPE=621 CURRENT_AGGREGATE_VERIFIER=0x50521128e3eB8708F05129D7B7283737D55a1936 AGGREGATE_VERIFIER_TEE_IMAGE_HASH=0x1d046f662cee9bcb549f0b2342cbea3c192c203ab1c16dfd15d110815a7e6c1c AGGREGATE_VERIFIER_ZK_RANGE_HASH=0x3318e30561fcda4d052a4546491cd1e97a6ed3b44f5b657257b064391962013c AGGREGATE_VERIFIER_ZK_AGGREGATE_HASH=0x003bf461ab9a4e62f8383ed7222d04278e95c1d8c0cf3efa8e02f4aa1d936aad PROXY_ADMIN_OWNER=0x3d59999977e0896ee1f8783bb8251df16fb483e9 NEW_AGGREGATE_VERIFIER=0x78d1d9eF8c5aCD45704860D928FE5B585549423F mise exec -- forge script --rpc-url https://c3-chainproxy-eth-hoodi-full-dev.cbhq.net ../../standby/evm/tasks/update-verifier-hashes/script/UpdateVerifierHashes.s.sol:UpdateVerifierHashes --sig sign(address[]) [0x856611ed7e07d83243b15e93f6321f2df6865852] --sender 0x2c1475476B586d66a85bC65A5aB396BBbAa4f3aD",
+  "ledgerId": 1,
+  "rpcUrl": "https://c3-chainproxy-eth-hoodi-full-dev.cbhq.net",
+  "expectedDomainAndMessageHashes": {
+    "address": "0x3d59999977e0896ee1f8783bB8251DF16fb483E9",
+    "domainHash": "0xc88eae2baaa4c8513a3d87913666de9463f106158aaf8be5cd31588215ccd5c4",
+    "messageHash": "0xb27c630cf17f4b10bdc2c69d3034c294197beb7d13c6783d5dadd43d459cfe3e"
+  },
+  "stateOverrides": [
+    {
+      "name": "Proxy Admin Owner - Zeronet",
+      "address": "0x3d59999977e0896ee1f8783bB8251DF16fb483E9",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "CB Signer Safe - Zeronet",
+      "address": "0x856611eD7E07D83243b15E93f6321f2df6865852",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        },
+        {
+          "key": "0xd4cd39a0ffbb50cda8781a64d3de2a3febda5e45acd1fc07e95a68f312c3802d",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Simulates an approval from msg.sender in order for the task simulation to succeed.",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "stateChanges": [
+    {
+      "name": "Proxy Admin Owner - Zeronet",
+      "address": "0x3d59999977e0896ee1f8783bB8251DF16fb483E9",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x000000000000000000000000000000000000000000000000000000000000001d",
+          "after": "0x000000000000000000000000000000000000000000000000000000000000001e",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        },
+        {
+          "key": "0x829b791201b9d98fbff115a8957846a696438e2bc20f8cf0dd90dd068baff3e6",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Records the nested Safe approval of the verifier hash update transaction hash from the Coinbase signer Safe.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "CB Signer Safe - Zeronet",
+      "address": "0x856611eD7E07D83243b15E93f6321f2df6865852",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000025",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000026",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "DisputeGameFactory - Zeronet",
+      "address": "0xD930e0cebD52D7C77b8F900dE242E818506C5474",
+      "changes": [
+        {
+          "key": "0x32912047a4c082de3e601c4b381c2aa6252270818a4be33442b17fb41b6cf7d6",
+          "before": "0x00000000000000000000000050521128e3eb8708f05129d7b7283737d55a1936",
+          "after": "0x00000000000000000000000078d1d9ef8c5acd45704860d928fe5b585549423f",
+          "description": "Updates gameImpls[621] from 0x50521128e3eB8708F05129D7B7283737D55a1936 to 0x78d1d9eF8c5aCD45704860D928FE5B585549423F, the same AggregateVerifier 0.3.0 with the base/base v1.5.7 TEE image hash and SP1 range and aggregation vkeys. Existing games are unchanged.",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "balanceChanges": [],
+  "taskInputs": {
+    "algorithm": "sha256",
+    "digest": "3a3ea38d6d78d27af2028c8965657c3b471a1862e726d40cfa36901b993ee3f6",
+    "files": {
+      "config/zeronet.env": "314ff5c5a5cdf6de70f86b50225e7a370fd57043b1f440c9d4dd63b056f07695",
+      "standby/evm/tasks/update-verifier-hashes/Makefile": "ef32b35e9b273e609b10acb875c3b812ad13c276b07e71c6185bf299641c0fd7",
+      "standby/evm/tasks/update-verifier-hashes/config/zeronet/.env": "f44b4f6f9df163a4e77db9349304e6f3f05c8eb1ceb07eaec40d530918c7348e",
+      "standby/evm/tasks/update-verifier-hashes/config/zeronet/addresses.json": "795272239cb8bb6d4ee9d1fe51825ef9266347a479b1f132dbffd395220cf01e",
+      "standby/evm/tasks/update-verifier-hashes/script/DeployAggregateVerifier.s.sol": "e5544eb86df2b1e76a1705ff346b996ea2b6cf8f6108efabb216436c35797c93",
+      "standby/evm/tasks/update-verifier-hashes/script/UpdateVerifierHashes.s.sol": "1b16b013ce1342bcf2e793c99520eb383f26f5cf921242dc4c0a22e74ac4c9b0"
+    }
+  },
+  "skipTaskOriginValidation": true
+}

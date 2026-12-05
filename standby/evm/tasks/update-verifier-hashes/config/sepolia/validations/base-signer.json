@@ -1,0 +1,104 @@
+{
+  "cmd": "FOUNDRY_SOLC_VERSION=0.8.15 FOUNDRY_OPTIMIZER=true FOUNDRY_OPTIMIZER_RUNS=999999 FOUNDRY_BYTECODE_HASH=none FOUNDRY_EVM_VERSION=cancun FOUNDRY_VIA_IR=false BASE_CONTRACTS_COMMIT=8c21f6d08a36b4059ae2bb8938f1e7e758a0e962 DISPUTE_GAME_FACTORY_PROXY=0xd6E6dBf4F7EA0ac412fD8b65ED297e64BB7a06E1 GAME_TYPE=621 CURRENT_AGGREGATE_VERIFIER=0x4234216f1648A8119c6E41e6C0C73956Ecc850Af AGGREGATE_VERIFIER_TEE_IMAGE_HASH=0x1d046f662cee9bcb549f0b2342cbea3c192c203ab1c16dfd15d110815a7e6c1c AGGREGATE_VERIFIER_ZK_RANGE_HASH=0x3318e30561fcda4d052a4546491cd1e97a6ed3b44f5b657257b064391962013c AGGREGATE_VERIFIER_ZK_AGGREGATE_HASH=0x003bf461ab9a4e62f8383ed7222d04278e95c1d8c0cf3efa8e02f4aa1d936aad PROXY_ADMIN_OWNER=0x0fe884546476dDd290eC46318785046ef68a0BA9 NEW_AGGREGATE_VERIFIER=0xBD53275Ae41202c3EcA97CBb1bDB7c8db5b4ea19 mise exec -- forge script --rpc-url https://ethereum-full-sepolia-k8s-prod-proxy.cbhq.net ../../standby/evm/tasks/update-verifier-hashes/script/UpdateVerifierHashes.s.sol:UpdateVerifierHashes --sig sign(address[]) [0x646132A1667ca7aD00d36616AFBA1A28116C770A] --sender 0x2c1475476B586d66a85bC65A5aB396BBbAa4f3aD",
+  "ledgerId": 1,
+  "rpcUrl": "https://ethereum-full-sepolia-k8s-prod-proxy.cbhq.net",
+  "expectedDomainAndMessageHashes": {
+    "address": "0x0fe884546476dDd290eC46318785046ef68a0BA9",
+    "domainHash": "0x1d3f2566fd7b1bf017258b03d4d4d435d326d9cb051d5b7993d7c65e7ec78d0e",
+    "messageHash": "0x14d861f80e4dbbce41e2e6d19086aeb2cdb9424c1ce9e07e90cc3738fb485585"
+  },
+  "stateOverrides": [
+    {
+      "name": "Proxy Admin Owner - Sepolia",
+      "address": "0x0fe884546476dDd290eC46318785046ef68a0BA9",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "CB Coordinator Safe - Sepolia",
+      "address": "0x646132A1667ca7aD00d36616AFBA1A28116C770A",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        },
+        {
+          "key": "0x297a364930966b9e5fbf6ecad943d841f1b4de26c9d1d298a5f70fbaf8a5043a",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Simulates an approval from msg.sender in order for the task simulation to succeed.",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "stateChanges": [
+    {
+      "name": "Proxy Admin Owner - Sepolia",
+      "address": "0x0fe884546476dDd290eC46318785046ef68a0BA9",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x000000000000000000000000000000000000000000000000000000000000002d",
+          "after": "0x000000000000000000000000000000000000000000000000000000000000002e",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        },
+        {
+          "key": "0xdfaa4037bf214bee5f6b5d7d46ad2749cf14c5ecb53a776f4cfb66649dfa64ef",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Records the nested Safe approval of the verifier hash update transaction hash from the Coinbase coordinator Safe.",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "CB Coordinator Safe - Sepolia",
+      "address": "0x646132A1667ca7aD00d36616AFBA1A28116C770A",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x0000000000000000000000000000000000000000000000000000000000000024",
+          "after": "0x0000000000000000000000000000000000000000000000000000000000000025",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "DisputeGameFactory - Sepolia",
+      "address": "0xd6E6dBf4F7EA0ac412fD8b65ED297e64BB7a06E1",
+      "changes": [
+        {
+          "key": "0x32912047a4c082de3e601c4b381c2aa6252270818a4be33442b17fb41b6cf7d6",
+          "before": "0x0000000000000000000000004234216f1648a8119c6e41e6c0c73956ecc850af",
+          "after": "0x000000000000000000000000bd53275ae41202c3eca97cbb1bdb7c8db5b4ea19",
+          "description": "Updates gameImpls[621] from 0x4234216f1648A8119c6E41e6C0C73956Ecc850Af to 0xBD53275Ae41202c3EcA97CBb1bDB7c8db5b4ea19, the same AggregateVerifier 0.3.0 with the base/base v1.5.7 TEE image hash and SP1 range and aggregation vkeys. Existing games are unchanged.",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "balanceChanges": [],
+  "taskInputs": {
+    "algorithm": "sha256",
+    "digest": "886a3a70ec7f532ea2ca18323a1db1d837f7143db717c54a5e0ff9b3a3b0744d",
+    "files": {
+      "config/sepolia.env": "25b5489ffb6f7b995726a01a7e869acad4bb903bc3ee4ffbcaa8457c81a89acc",
+      "standby/evm/tasks/update-verifier-hashes/Makefile": "ef32b35e9b273e609b10acb875c3b812ad13c276b07e71c6185bf299641c0fd7",
+      "standby/evm/tasks/update-verifier-hashes/config/sepolia/.env": "d58a6aecae07889eb5289a7ba4e5f52f1a6f634cdd1cff8f3470efa826cdef17",
+      "standby/evm/tasks/update-verifier-hashes/config/sepolia/addresses.json": "40961369300c5a0f10761b581b3e70621105f034e8de00216b52d30b0e4b3f88",
+      "standby/evm/tasks/update-verifier-hashes/script/DeployAggregateVerifier.s.sol": "e5544eb86df2b1e76a1705ff346b996ea2b6cf8f6108efabb216436c35797c93",
+      "standby/evm/tasks/update-verifier-hashes/script/UpdateVerifierHashes.s.sol": "1b16b013ce1342bcf2e793c99520eb383f26f5cf921242dc4c0a22e74ac4c9b0"
+    }
+  },
+  "skipTaskOriginValidation": true
+}
