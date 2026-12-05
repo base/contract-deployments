@@ -4,7 +4,7 @@ Status: READY TO SIGN
 
 ## Description
 
-Register `<replacement-address>` instead of `0x50521128e3eB8708F05129D7B7283737D55a1936` for game type `621` on `DisputeGameFactory` (`0xd930e0cebd52d7c77b8f900de242e818506c5474`).
+Register [`0x78d1d9eF8c5aCD45704860D928FE5B585549423F`](https://hoodi.etherscan.io/address/0x78d1d9eF8c5aCD45704860D928FE5B585549423F) ([deployment](https://hoodi.etherscan.io/tx/0x0f3744f0f3dd6e9452d08a9ede596b18d485d29f46a9983c3e0db2513f46f7e3)) instead of `0x50521128e3eB8708F05129D7B7283737D55a1936` for game type `621` on `DisputeGameFactory` (`0xd930e0cebd52d7c77b8f900de242e818506c5474`).
 Update `TEE_IMAGE_HASH`, `ZK_RANGE_HASH` and `ZK_AGGREGATE_HASH` to support the `base/base` v1.5.7 prover; preserve every other constructor input.
 
 Hash provenance:

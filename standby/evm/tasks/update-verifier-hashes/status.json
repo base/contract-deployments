@@ -4,10 +4,19 @@
   "kind": "standby",
   "networks": {
     "zeronet": {
-      "step": "authoring",
+      "step": "ready_to_sign",
       "pr": "https://github.com/base/contract-deployments/pull/837",
       "blocksec_ticket": null,
-      "signatures": {},
+      "signatures": {
+        "base-signer": {
+          "collected": 0,
+          "required": 3
+        },
+        "security-council-signer": {
+          "collected": 0,
+          "required": 1
+        }
+      },
       "executed_tx": null
     },
     "sepolia": {
@@ -25,5 +34,5 @@
       "executed_tx": null
     }
   },
-  "last_updated": "2026-12-05T14:35:00Z"
+  "last_updated": "2026-12-05T14:52:00Z"
 }
