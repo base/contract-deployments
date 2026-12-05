@@ -301,11 +301,11 @@ Task Makefiles should use these macros rather than inline `forge script` / `eip7
 
 The root `Makefile` provides three targets for generating cryptographic attestations (sigstore bundles) that prove who created and facilitated a task. Active task Makefiles inherit them via `include ../../../../Makefile`, and standby task Makefiles inherit them via `scripts/Standby.mk`. Task-origin validation is required only for `mainnet` scripts that go through the ProxyAdmin owner.
 
-| Target                                                   | Purpose                                         |
-| -------------------------------------------------------- | ----------------------------------------------- |
-| `make TASK_NETWORK=<network> sign-as-task-creator`       | Attest authorship of the task (run after setup) |
-| `make TASK_NETWORK=<network> sign-as-base-facilitator`   | Attest Base team facilitation                   |
-| `make TASK_NETWORK=<network> sign-as-sc-facilitator`     | Attest Security Council facilitation            |
+| Target                                                   | Purpose                                                                                    |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `make TASK_NETWORK=<network> sign-as-task-creator`       | Attest authorship of the task (run once `config/<network>/` and validations are finalized) |
+| `make TASK_NETWORK=<network> sign-as-base-facilitator`   | Attest Base team facilitation                                                              |
+| `make TASK_NETWORK=<network> sign-as-sc-facilitator`     | Attest Security Council facilitation                                                       |
 
 All three targets depend on `deps-signer-tool` (which checks out and installs the [task-signing-tool](https://github.com/base/task-signing-tool)) and create `SIGNATURE_DIR` automatically. Active and standby task Makefiles set two variables so signatures live outside the signed directory and never mutate the signed payload:
 
