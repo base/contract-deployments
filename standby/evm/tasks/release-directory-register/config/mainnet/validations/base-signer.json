@@ -1,0 +1,76 @@
+{
+  "cmd": "INCIDENT_MULTISIG=0x14536667Cd30e52C0b458BaACcB9faDA7046E056 OPTIMISM_PORTAL=0x49048044D57e1C92A77f79988d21Fa8fAF74E97e L2_RPC_URL=https://mainnet.base.org L2_CHAIN_ID=8453 RELEASE_DIRECTORY=0xB92fe7A0C6f015f1b99e5023178407c4eAb9EE9D RELEASE_TARGET=0x56BA072F583f85f52c19230A94875784f7A5f1e8 RELEASE_RUNTIME_CODE_HASH=0x18f407a5daa383d58f71ccd0032b973e2d0ae0878a484107726b860287c47d3b ACTIVATION_TIME=1796918400 SAFE_NONCE=108 mise exec -- forge script --rpc-url https://eth-mainnet.public.blastapi.io ../../standby/evm/tasks/release-directory-register/script/ReleaseDirectoryRegister.s.sol:ReleaseDirectoryRegister --sig sign(address[]) [] --sender 0x7eA56fBD8320F032014C8889C4F6cDC86796Db04",
+  "ledgerId": 0,
+  "rpcUrl": "https://eth-mainnet.public.blastapi.io",
+  "expectedDomainAndMessageHashes": {
+    "address": "0x14536667Cd30e52C0b458BaACcB9faDA7046E056",
+    "domainHash": "0xf3474c66ee08325b410c3f442c878d01ec97dd55a415a307e9d7d2ea24336289",
+    "messageHash": "0x50073aea55e2d72d8605eb4fbc033692a4f752ec5148d779c26522edad1b7c6e"
+  },
+  "stateOverrides": [
+    {
+      "name": "Incident Safe - Mainnet",
+      "address": "0x14536667Cd30e52C0b458BaACcB9faDA7046E056",
+      "overrides": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000004",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Override the threshold to 1 so the transaction simulation can occur.",
+          "allowDifference": false
+        },
+        {
+          "key": "0x2a73615f84a539bd541588135c6e48aecd63a8f78e99f9fa32b5d897068ba57d",
+          "value": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "description": "Simulates an approval from msg.sender in order for the task simulation to succeed.",
+          "allowDifference": false
+        }
+      ]
+    }
+  ],
+  "stateChanges": [
+    {
+      "name": "Incident Safe - Mainnet",
+      "address": "0x14536667Cd30e52C0b458BaACcB9faDA7046E056",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000005",
+          "before": "0x000000000000000000000000000000000000000000000000000000000000006c",
+          "after": "0x000000000000000000000000000000000000000000000000000000000000006d",
+          "description": "Increments the nonce",
+          "allowDifference": false
+        }
+      ]
+    },
+    {
+      "name": "OptimismPortal - Mainnet",
+      "address": "0x49048044D57e1C92A77f79988d21Fa8fAF74E97e",
+      "changes": [
+        {
+          "key": "0x0000000000000000000000000000000000000000000000000000000000000001",
+          "before": "0x000000000195646b000000000007e3760000000000000000000000003b9aca00",
+          "after": "0x000000000195646b00000000000bb4060000000000000000000000003b9aca00",
+          "description": "Updates the ResourceMetering parameters (prevBlockNum, prevBoughtGas, prevBaseFee).",
+          "allowDifference": true
+        }
+      ]
+    }
+  ],
+  "balanceChanges": [],
+  "taskOriginConfig": {
+    "taskCreator": {
+      "commonName": "niran.babalola@coinbase.com"
+    }
+  },
+  "taskInputs": {
+    "algorithm": "sha256",
+    "digest": "1789ab10bd2907e4eb7600532afc03498b3417520b9acf47e939f4940067830e",
+    "files": {
+      "config/mainnet.env": "e3d72d05bd39ddcdff8dc34caefc026617771233442b8067142ad6850f1732a2",
+      "standby/evm/tasks/release-directory-register/Makefile": "51316a0e83f25136d139c08de7c470357e06a00434b2307971c399cefdb093c6",
+      "standby/evm/tasks/release-directory-register/config/mainnet/.env": "9573be3d868ea0421204a5b0da80b7c1a42649a2784d98c777c93b2fd4b70650",
+      "standby/evm/tasks/release-directory-register/config/mainnet/VALIDATION.md": "7b201eab283c7a212e8fae203da4f3ae6aa2fd6c8bd9fb9f62127e93702ed72d",
+      "standby/evm/tasks/release-directory-register/script/ReleaseDirectoryRegister.s.sol": "9d0c66f6529e2239491529845ca3a7792b1768c7c5a7c5786da39b75e222c4db"
+    }
+  },
+  "skipTaskOriginValidation": true
+}

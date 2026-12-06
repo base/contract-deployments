@@ -4,7 +4,7 @@
   "kind": "standby",
   "networks": {
     "mainnet": {
-      "step": "validation",
+      "step": "ready_to_sign",
       "pr": "https://github.com/base/contract-deployments/pull/833",
       "blocksec_ticket": null,
       "signatures": {
@@ -16,5 +16,5 @@
       "executed_tx": null
     }
   },
-  "last_updated": "2026-12-06T00:46:00Z"
+  "last_updated": "2026-12-06T01:22:00Z"
 }
