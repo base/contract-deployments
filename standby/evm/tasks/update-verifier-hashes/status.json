@@ -36,21 +36,21 @@
       "executed_tx": "0xd30c0efbc607955d58ddc44d78df4d202b331a99e4347d0be899f6daf4d4427f"
     },
     "mainnet": {
-      "step": "ready_to_sign",
+      "step": "executed",
       "pr": "https://github.com/base/contract-deployments/pull/837",
       "blocksec_ticket": null,
       "signatures": {
         "base-signer": {
-          "collected": 0,
+          "collected": 3,
           "required": 3
         },
         "security-council-signer": {
-          "collected": 0,
+          "collected": 8,
           "required": 8
         }
       },
-      "executed_tx": null
+      "executed_tx": "0x488747a22b807ffb211791bafd50ae81f4ce4664ca54134575e70403b7e4ebdf"
     }
   },
-  "last_updated": "2026-12-05T23:15:00Z"
+  "last_updated": "2026-12-07T17:15:00Z"
 }

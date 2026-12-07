@@ -1,6 +1,6 @@
 # Rotate verifier hashes on mainnet
 
-Status: READY TO SIGN
+Status: [EXECUTED](https://etherscan.io/tx/0x488747a22b807ffb211791bafd50ae81f4ce4664ca54134575e70403b7e4ebdf)
 
 ## Description
 
