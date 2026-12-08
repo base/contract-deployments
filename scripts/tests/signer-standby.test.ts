@@ -49,11 +49,20 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+function copyCanonicalStandby(id: string) {
+  const relative = path.join('standby', 'evm', 'tasks', id);
+  const source = path.join(process.env.SOURCE_ROOT!, relative);
+  // A PR checkout can contain a live invocation; this fixture must not.
+  const invocationPaths = new Set(['config', 'records', 'signatures', 'status.json'].map(name => path.join(source, name)));
+  fs.cpSync(source, path.join(root, relative), {
+    recursive: true,
+    filter: entry => !invocationPaths.has(entry),
+  });
+}
+
 describe('standby invocations in the pinned signer', () => {
   it('does not discover the canonical verifier operation without an invocation', () => {
-    const source = path.join(process.env.SOURCE_ROOT!, 'standby/evm/tasks/update-verifier-hashes');
-    expect(fs.existsSync(source)).toBe(true);
-    fs.cpSync(source, path.join(root, 'standby/evm/tasks/update-verifier-hashes'), { recursive: true });
+    copyCanonicalStandby('update-verifier-hashes');
     expect(getUpgradeOptions(NetworkType.Mainnet)).toEqual([]);
     expect(getUpgradeOptions(NetworkType.Sepolia)).toEqual([]);
   });
@@ -69,9 +78,7 @@ describe('standby invocations in the pinned signer', () => {
 
   it('does not discover canonical release-directory operations without an invocation and loads base-signer once present', async () => {
     for (const id of ['release-directory-register', 'release-directory-disable']) {
-      const source = path.join(process.env.SOURCE_ROOT!, 'standby/evm/tasks', id);
-      expect(fs.existsSync(source)).toBe(true);
-      fs.cpSync(source, path.join(root, 'standby/evm/tasks', id), { recursive: true });
+      copyCanonicalStandby(id);
     }
     expect(getUpgradeOptions(NetworkType.Mainnet)).toEqual([]);
     expect(getUpgradeOptions(NetworkType.Sepolia)).toEqual([]);
