@@ -1,6 +1,6 @@
 # Register Base DEX Router Release 20 Settlement
 
-Status: READY TO SIGN
+Status: [EXECUTED](https://etherscan.io/tx/0x0d8e2eb24fc37094f1f9073fd45d1466ae971b8f7d0245cce37d5c312308be12)
 
 Ethereum mainnet: the Incident Multisig (`0x14536667Cd30e52C0b458BaACcB9faDA7046E056`, 3-of-12) makes a single zero-value call to the Base OptimismPortal. Its alias (`0x25646667cD30e52c0b458bAAcCB9fAdA7046f167`) registers Settlement on Base mainnet (`L2_CHAIN_ID=8453`).
 
