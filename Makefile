@@ -115,9 +115,11 @@ PROJECT_DIR ?= $(CURDIR)
 .PHONY: deps
 deps: bootstrap-mise install-eip712sign clean-lib forge-deps
 
+EIP712SIGN_PKG := github.com/base/eip712sign@v0.0.16
+
 .PHONY: install-eip712sign
 install-eip712sign:
-	$(MISE_EXEC) go install github.com/base/eip712sign@v0.0.16
+	$(MISE_EXEC) go install $(EIP712SIGN_PKG)
 
 .PHONY: clean-lib
 clean-lib:

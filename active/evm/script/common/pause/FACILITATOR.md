@@ -24,7 +24,7 @@ execute-pause:
 
 The loaded configuration must define `INCIDENT_MULTISIG`, `SYSTEM_CONFIG`, and `LEDGER_ACCOUNT`. Put task-specific addresses in `config/<network>/.env`. The repository's `config/<network>.env` supplies `L1_RPC_URL` and a default Ledger account; use the task's approved RPC endpoint and signer account. Configure the shared Forge project's contract dependencies as required by the task. The include adds only `deps-pause` and `sign-pause`; it does not add execution or approval targets.
 
-`deps-pause` sets `GOBIN` for its install command to the mise Go `GOROOT/bin` and installs `github.com/base/eip712sign@v0.0.11` there. `sign-pause` depends on that install and resolves the same `GOROOT` at runtime. Ordinary `go install` would otherwise use `GOBIN` or `GOPATH/bin`. The repository's existing `install-eip712sign` target and other tasks are unchanged.
+`deps-pause` installs the `EIP712SIGN_PKG` pinned in the root `Makefile` into the gitignored repo-local `$(REPO_ROOT)/.tools/pause-bin` directory (overriding `GOBIN` for that command only). `sign-pause` depends on `deps-pause` and invokes `eip712sign` from the same directory. The repository's existing `install-eip712sign` target and other tasks are unchanged.
 
 Put signer instructions in `config/<network>/README.md` with `Status: READY TO SIGN`. List EVERY intended network and state that each signer must sign 20 transactions on EACH network. Link to the [shared signer guide](README.md), and give explicit `make TASK_NETWORK=<network> sign-pause` commands and the `config/<network>/signatures-pause.txt` handoff path. Do not put signatures in the shared code directory.
 
