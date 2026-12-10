@@ -154,12 +154,12 @@ checkout-signer-tool:
 # Checkout and install signer-tool dependencies (used as a prerequisite by gen-validation targets)
 .PHONY: deps-signer-tool
 deps-signer-tool: bootstrap-mise checkout-signer-tool
-	cd $(SIGNER_TOOL_PATH) && $(MISE_EXEC) npm ci
+	cd $(SIGNER_TOOL_PATH) && $(MISE_EXEC) npm ci --ignore-scripts
 
 .PHONY: sign-task
 sign-task: bootstrap-mise checkout-signer-tool
-	cd $(SIGNER_TOOL_PATH); \
-	$(MISE_EXEC) npm ci; \
+	cd $(SIGNER_TOOL_PATH) && \
+	$(MISE_EXEC) npm ci --ignore-scripts && \
 	$(MISE_EXEC) npm run dev
 
 # Task origin signature variables (auto-derived, overridable).

@@ -85,6 +85,12 @@ class StandbyValidation(StandbyFixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.repo / "opened").read_text(), "opened")
 
+    def test_sign_task_aborts_when_npm_ci_fails(self):
+        self.env["SIGNER_FAIL_NPM_CI"] = "1"
+        result = self.make("sign-task", "local", *self.options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.repo / "opened").exists())
+
     def test_verifier_deployment_and_both_nested_validations(self):
         self.task = self.repo / "standby/evm/tasks/update-verifier-hashes"
         copy_canonical_task(ROOT / "standby/evm/tasks/update-verifier-hashes", self.task)
