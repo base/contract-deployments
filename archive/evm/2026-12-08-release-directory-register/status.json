@@ -4,17 +4,17 @@
   "kind": "standby",
   "networks": {
     "mainnet": {
-      "step": "ready_to_sign",
+      "step": "executed",
       "pr": "https://github.com/base/contract-deployments/pull/833",
       "blocksec_ticket": null,
       "signatures": {
         "base-signer": {
           "required": 3,
-          "collected": 0
+          "collected": 3
         }
       },
-      "executed_tx": null
+      "executed_tx": "0x0d8e2eb24fc37094f1f9073fd45d1466ae971b8f7d0245cce37d5c312308be12"
     }
   },
-  "last_updated": "2026-12-06T01:22:00Z"
+  "last_updated": "2026-12-08T07:05:00Z"
 }
