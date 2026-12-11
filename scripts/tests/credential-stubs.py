@@ -93,7 +93,10 @@ def main():
         if Path.cwd() != (marker.parent / "signer-tool").resolve():
             raise ValueError("signer entry must run from the isolated signer checkout")
         marker.write_text("opened")
-    elif args != ["npm", "ci"]:
+    elif args == ["npm", "ci", "--ignore-scripts"]:
+        if os.environ.get("SIGNER_FAIL_NPM_CI") == "1":
+            sys.exit(1)
+    else:
         raise ValueError(f"unexpected fixture command: {args}")
 
 
