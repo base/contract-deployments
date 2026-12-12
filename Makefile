@@ -44,7 +44,7 @@ $(error TASK_NETWORK is required on the command line, e.g. make new-task TASK_SL
 endif
 endif
 
-.PHONY: new-task check-task-status
+.PHONY: new-task check-task-status check-active-tasks
 new-task: export TASK_SLUG := $(TASK_SLUG)
 new-task: export TASK_ID := $(TASK_ID)
 new-task: export STANDBY_OP := $(STANDBY_OP)
@@ -55,6 +55,9 @@ new-task:
 
 check-task-status:
 	@python3 -B "$(REPO_ROOT)/scripts/task-status.py" check --repo "$(REPO_ROOT)"
+
+check-active-tasks: bootstrap-mise
+	@python3 -B "$(REPO_ROOT)/scripts/check-active-evm-tasks.py" check --repo "$(REPO_ROOT)"
 
 ##
 # Toolchain bootstrap (mise)
@@ -112,8 +115,8 @@ OZ_UPGRADEABLE_TAG=v4.7.3
 LIB_KECCAK_COMMIT=3b1e7bbb4cc23e9228097cfebe42aedaf3b8f2b9
 PROJECT_DIR ?= $(CURDIR)
 
-.PHONY: deps
-deps: bootstrap-mise install-eip712sign clean-lib forge-deps
+.PHONY: deps task-deps
+deps: bootstrap-mise install-eip712sign clean-lib forge-deps task-deps
 
 EIP712SIGN_PKG := github.com/base/eip712sign@v0.0.16
 
@@ -125,13 +128,23 @@ install-eip712sign:
 clean-lib:
 	rm -rf $(PROJECT_DIR)/lib
 
-.PHONY: forge-deps
+BASE_FORGE_DEPS := \
+	github.com/foundry-rs/forge-std@0844d7e1fc5e60d77b68e469bff60265f236c398 \
+	github.com/Vectorized/solady@502cc1ea718e6fa73b380635ee0868b0740595f0 \
+	github.com/ethereum-optimism/lib-keccak@$(LIB_KECCAK_COMMIT)
+
+.PHONY: forge-deps print-base-forge-deps
 forge-deps:
 	[ -n "$(BASE_CONTRACTS_COMMIT)" ] || (echo "BASE_CONTRACTS_COMMIT must be set in .env" && exit 1)
-	cd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git github.com/foundry-rs/forge-std@0844d7e1fc5e60d77b68e469bff60265f236c398 \
-	github.com/Vectorized/solady@502cc1ea718e6fa73b380635ee0868b0740595f0 \
-	github.com/ethereum-optimism/lib-keccak@$(LIB_KECCAK_COMMIT) \
-	github.com/base/contracts@$(BASE_CONTRACTS_COMMIT)
+	cd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git $(BASE_FORGE_DEPS) github.com/base/contracts@$(BASE_CONTRACTS_COMMIT)
+
+print-base-forge-deps:
+	@printf '%s\n' $(BASE_FORGE_DEPS)
+
+# Extension point for tasks that install extra libraries or patch $(PROJECT_DIR)/lib
+# after `forge-deps` (for example `task-deps: task-extra-deps apply-patches`).
+# CI runs `task-deps` directly in an isolated workspace with PROJECT_DIR set to a temp dir.
+task-deps:
 
 ##
 # Task Signer Tool

@@ -23,6 +23,7 @@ jobs:
   validate-common:
     name: active and standby EVM scripts
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -43,6 +44,12 @@ jobs:
         uses: jdx/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
         with:
           experimental: true
+
+      - name: Test active task Solidity validation script
+        run: python3 -B -m unittest scripts.tests.test_active_evm_tasks -v
+
+      - name: Check active task Solidity formatting
+        run: python3 -B scripts/check-active-evm-tasks.py fmt
 
       # eip712sign (installed by make deps) builds base/usbwallet's hidapi hidraw
       # backend on Linux, which needs the libudev headers.
@@ -76,6 +83,11 @@ jobs:
             echo "::error::Compilation failed. Check imports, types, and dependency versions."
             exit 1
           fi
+
+      - name: Compile active task Solidity scripts
+        run: >-
+          python3 -B scripts/check-active-evm-tasks.py build
+          --installed-commit "$BASE_CONTRACTS_COMMIT"
 
       - name: Check standby Solidity formatting
         run: forge fmt --root . --check standby/evm/tasks/ scripts/tests/*.sol

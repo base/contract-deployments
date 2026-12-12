@@ -30,6 +30,7 @@ Task writing:
 - Config values loaded from a `.env` should be stored as immutable variables in the solidity script(s)
 - We only need task origin validation for mainnet scripts that go through proxy admin owner
 - Do not add `RECORD_STATE_DIFF` to task `.env` files; the signer tool injects `RECORD_STATE_DIFF=true` when it runs Forge
+- If an active task needs extra Foundry libraries or patches on `$(PROJECT_DIR)/lib`, attach them as prerequisites of `task-deps` (for example `task-deps: task-extra-deps apply-patches`) rather than `deps` so CI can run them in an isolated workspace. Tasks with a local `foundry.toml` are compiled from the task directory and must declare all remappings (and `allow_paths`, if importing outside the task directory) their Solidity files need
 - Include a `FACILITATOR.md` file directed to the task facilitator (explains generating validation file, executing approvals + executing the task)
 - Always name the validation file(s) something simple like `base-signer.json` or `security-council-signer.json`. This results in human readable names in the signer tool
   - Do not attempt generating the validation file yourself - the engineer finalizing the task can do this
