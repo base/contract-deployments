@@ -46,6 +46,9 @@ help:
 #\t$(call MULTISIG_APPROVE,$(SAFE),$(SIGNATURES))
 # execute:
 #\t$(call MULTISIG_EXECUTE,$(SIGNATURES))
+
+# If this task installs extra Foundry libraries or patches $(PROJECT_DIR)/lib, attach them to task-deps:
+# task-deps: task-extra-deps
 """
 
 FACILITATOR = """# Task facilitator guide
