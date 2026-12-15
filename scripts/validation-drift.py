@@ -23,6 +23,25 @@ def read_json(path):
     return data
 
 
+FINALIZED_STATUS_RE = re.compile(
+    r"(?:EXECUTED|CANCELED)(?:\s+https?://\S+)?|\[(?:EXECUTED|CANCELED)\]\(https?://[^\s)]+\)"
+)
+
+
+def is_finalized_network(config_dir):
+    """Return True when config_dir/README.md declares a single EXECUTED or CANCELED status."""
+    readme = config_dir / "README.md"
+    if not readme.is_file():
+        return False
+    # Keep the finalized-status rule aligned with the standby archive guard.
+    statuses = [
+        line.removeprefix("Status:").strip()
+        for line in readme.read_text(encoding="utf-8").splitlines()[:20]
+        if line.startswith("Status:")
+    ]
+    return len(statuses) == 1 and FINALIZED_STATUS_RE.fullmatch(statuses[0]) is not None
+
+
 def repo_for_task(task):
     for parent in task.parents:
         if (parent / ".git").exists():
@@ -196,10 +215,7 @@ def check(args):
             for config in sorted((task / "config").glob("*/")):
                 label = f"{task.relative_to(repo).as_posix()}/{config.name}"
                 readme = config / "README.md"
-                # Keep the finalized-status rule aligned with the standby archive guard.
-                statuses = [line.removeprefix("Status:").strip() for line in readme.read_text(encoding="utf-8").splitlines()[:20] if line.startswith("Status:")] if readme.is_file() else []
-                finalized = r"(?:EXECUTED|CANCELED)(?:\s+https?://\S+)?|\[(?:EXECUTED|CANCELED)\]\(https?://[^\s)]+\)"
-                if len(statuses) == 1 and re.fullmatch(finalized, statuses[0]) is not None:
+                if is_finalized_network(config):
                     print(f"Skipped {label}: EXECUTED or CANCELED")
                     continue
                 validations = config / "validations"

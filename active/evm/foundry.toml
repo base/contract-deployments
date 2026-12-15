@@ -1,5 +1,6 @@
 [profile.default]
-src = 'src'
+# Use 'script' so Foundry does not strip the 'src/=lib/contracts/src/' remapping below.
+src = 'script'
 out = 'out'
 libs = ['lib']
 broadcast = 'records'
