@@ -403,10 +403,11 @@ class SemanticComparison(DriftFixture):
 
 class MakeIntegration(DriftFixture):
     def prepare_make(self, operation=None):
-        for name in ["Multisig.mk", "scripts/validation-drift.py", "Makefile", "scripts/Standby.mk", "scripts/standby-task.py", "scripts/task-status.py", "scripts/task-status.schema.json", "active/evm/foundry.toml"]:
+        for name in ["Multisig.mk", "scripts/validation-drift.py", "Makefile", "scripts/TaskNetwork.mk", "scripts/Active.mk", "scripts/Standby.mk", "scripts/standby-task.py", "scripts/archive-task.py", "scripts/task-status.py", "scripts/task-status.schema.json", "active/evm/foundry.toml"]:
             target = self.repo / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        shutil.copytree(ROOT / "scripts/ops", self.repo / "scripts/ops", ignore=shutil.ignore_patterns("__pycache__"))
         fake = self.put("fake-signer.py", 'import json, pathlib, sys\na = sys.argv\nout = pathlib.Path(a[a.index("--out") + 1])\nout.parent.mkdir(parents=True, exist_ok=True)\nout.write_text(json.dumps({"cmd": a[a.index("--forge-cmd") + 1]}, indent=2) + "\\n")\n')
         (self.repo / "signer-tool").mkdir()
         if operation:

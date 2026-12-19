@@ -33,7 +33,8 @@ class TaskFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        for name in ("Makefile", "Multisig.mk", "scripts/Standby.mk", "scripts/standby-task.py"):
+        for name in ("Makefile", "Multisig.mk", "scripts/TaskNetwork.mk", "scripts/Active.mk",
+                     "scripts/Standby.mk", "scripts/standby-task.py", "scripts/archive-task.py"):
             target = self.repo / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -41,6 +42,7 @@ class TaskFixture(unittest.TestCase):
             source = ROOT / "scripts" / name
             if source.exists():
                 shutil.copy2(source, self.repo / "scripts" / name)
+        shutil.copytree(ROOT / "scripts/ops", self.repo / "scripts/ops", ignore=shutil.ignore_patterns("__pycache__"))
         (self.repo / "config").mkdir()
         for network in ("local", "other"):
             (self.repo / "config" / f"{network}.env").write_text("L1_RPC_URL=http://127.0.0.1:1\n")

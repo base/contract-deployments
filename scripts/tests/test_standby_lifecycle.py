@@ -25,11 +25,13 @@ class StandbyFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        for name in ("Makefile", "Multisig.mk", "scripts/Standby.mk", "scripts/standby-task.py", "scripts/validation-drift.py",
+        for name in ("Makefile", "Multisig.mk", "scripts/TaskNetwork.mk", "scripts/Active.mk", "scripts/Standby.mk",
+                     "scripts/standby-task.py", "scripts/archive-task.py", "scripts/validation-drift.py",
                      "scripts/task-status.py", "scripts/task-status.schema.json", "active/evm/foundry.toml"):
             target = self.repo / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
+        shutil.copytree(ROOT / "scripts/ops", self.repo / "scripts/ops", ignore=shutil.ignore_patterns("__pycache__"))
         self.task = self.repo / "standby/evm/tasks" / OPERATION
         copy_canonical_task(ROOT / "standby/evm/tasks" / OPERATION, self.task)
         self.env = dict(os.environ)

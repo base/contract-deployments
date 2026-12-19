@@ -9,33 +9,24 @@ REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 ##
 # Archive a completed EVM task with:
 #
-#   make archive-task
+#   make archive-task TASK_ID=<task-id>
 #
-ifeq ($(STANDBY_TASK_DIR),)
+# Or from inside an active task directory that includes scripts/Active.mk:
+#
+#   make TASK_NETWORK=<network> archive-task
+#
+ifneq ($(STANDBY_TASK_DIR),)
 .PHONY: archive-task
 archive-task:
-	@set -eu; \
-	tasks=$$(find "$(REPO_ROOT)/active/evm/tasks" -mindepth 1 -maxdepth 1 -type d | sort); \
-	[ -n "$$tasks" ] || { echo "archive-task: no active tasks"; exit 1; }; \
-	echo "Active EVM tasks:"; \
-	printf '%s\n' "$$tasks" | awk -F/ '{ printf "  %d) %s\n", NR, $$NF }'; \
-	printf "Select a task to archive: "; read -r choice; \
-	case "$$choice" in ""|*[!0-9]*) echo "archive-task: invalid selection"; exit 1;; esac; \
-	source=$$(printf '%s\n' "$$tasks" | sed -n "$${choice}p"); \
-	[ -n "$$source" ] || { echo "archive-task: invalid selection"; exit 1; }; \
-	task_id=$${source##*/}; \
-	case "$$task_id" in ""|.|..|*[!A-Za-z0-9._-]*) echo "archive-task: invalid TASK_ID"; exit 1;; esac; \
-	destination="$(REPO_ROOT)/archive/evm/$$task_id"; \
-	[ -d "$$source" ] || { echo "archive-task: no such active task: active/evm/tasks/$$task_id"; exit 1; }; \
-	[ ! -e "$$destination" ] || { echo "archive-task: destination already exists: archive/evm/$$task_id"; exit 1; }; \
-	[ ! -d "$(REPO_ROOT)/active/evm/records" ] || { echo "archive-task: move shared active/evm/records into the task before archiving"; exit 1; }; \
-	mkdir -p "$(REPO_ROOT)/archive/evm"; \
-	git mv -- "$$source" "$$destination"; \
-	echo "Archived active/evm/tasks/$$task_id -> archive/evm/$$task_id"
+	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" standby --repo "$(REPO_ROOT)" --task "$(STANDBY_TASK_DIR)" --network "$(TASK_NETWORK)" --date "$(TASK_DATE)"
+else ifneq ($(ACTIVE_TASK_DIR),)
+.PHONY: archive-task
+archive-task:
+	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" active --repo "$(REPO_ROOT)" --task "$(ACTIVE_TASK_DIR)"
 else
 .PHONY: archive-task
 archive-task:
-	@python3 $(REPO_ROOT)/scripts/standby-task.py archive --repo "$(REPO_ROOT)" --task "$(STANDBY_TASK_DIR)" --network "$(TASK_NETWORK)" --date "$(TASK_DATE)"
+	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" active --repo "$(REPO_ROOT)" --task-id "$(TASK_ID)"
 endif
 
 ifneq ($(filter new-task,$(MAKECMDGOALS)),)
