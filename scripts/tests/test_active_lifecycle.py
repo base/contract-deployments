@@ -158,6 +158,14 @@ class ActiveMakefileGuards(ActiveLifecycleFixture):
         local_values = dict(line.split("=", 1) for line in local_result.stdout.strip().splitlines())
         self.assertEqual(Path(local_values["PROJECT_DIR"]).resolve(), self.task.resolve())
 
+    def test_exported_rpc_url_does_not_override_l1_rpc_url(self):
+        probe = self.repo / "probe-rpc.mk"
+        probe.write_text(".PHONY: print-rpc\nprint-rpc:\n\t@printf '%s\\n' '$(RPC_URL)'\n")
+        env_with_rpc = {**self.env, "RPC_URL": "http://ambient.invalid:9999"}
+        result = self.make_task("print-rpc", "local", "-f", "Makefile", "-f", str(probe), env=env_with_rpc)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "http://127.0.0.1:1")
+
 
 class ActiveArchiveTask(ActiveLifecycleFixture):
     def setUp(self):
@@ -220,6 +228,35 @@ class ActiveArchiveTask(ActiveLifecycleFixture):
         self.assertTrue(self.task.is_dir())
         shutil.rmtree(shared_records)
 
+    def test_refuses_ephemeral_build_directories(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        for dirname in ("lib", "out", "cache"):
+            with self.subTest(dirname=dirname):
+                ephemeral = self.task / dirname
+                ephemeral.mkdir()
+                (ephemeral / "artifact").write_text("temp\n")
+                before = self.snapshot_repo()
+                result = self.archive_root(f"TASK_ID={TASK}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    "clean local build/dependency directories (lib, out, cache) before archiving",
+                    result.stderr,
+                )
+                self.assertEqual(self.snapshot_repo(), before)
+                shutil.rmtree(ephemeral)
+
+    def test_refuses_preexisting_network_env_from_repo_root(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        reserved = self.task / "config/local/network.env"
+        reserved.write_bytes((self.repo / "config/local.env").read_bytes())
+        before = self.snapshot_repo()
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("network.env is reserved for the archive snapshot", result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
+
     def test_archive_from_repo_root_snapshots_foundry_and_network_envs(self):
         self.finalize_network("local", "[EXECUTED](https://example.invalid/tx/1)")
         self.finalize_network("other", "CANCELED https://example.invalid/cancel")
@@ -247,6 +284,11 @@ class ActiveArchiveTask(ActiveLifecycleFixture):
                 (archived / "config" / net / "network.env").read_bytes(),
                 (self.repo / "config" / f"{net}.env").read_bytes(),
             )
+        status_lines = self.git("status", "--porcelain").stdout.splitlines()
+        self.assertIn(f"A  archive/evm/{TASK}/foundry.toml", status_lines)
+        for net in ("local", "other"):
+            self.assertIn(f"A  archive/evm/{TASK}/config/{net}/network.env", status_lines)
+        self.assertFalse(any(line.startswith("?? ") for line in status_lines), status_lines)
         # Running make inside the archived task must be refused because network.env exists.
         blocked = run("make", "TASK_NETWORK=local", "help", cwd=archived, env=self.env)
         self.assertNotEqual(blocked.returncode, 0)

@@ -1,4 +1,5 @@
-include $(dir $(lastword $(MAKEFILE_LIST)))TaskNetwork.mk
+_SCRIPTS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+include $(_SCRIPTS_DIR)TaskNetwork.mk
 
 ifneq ($(filter archive-task,$(MAKECMDGOALS)),)
 date_chars := 0 1 2 3 4 5 6 7 8 9 -
@@ -16,7 +17,7 @@ endif
 .DEFAULT_GOAL := prepare
 
 STANDBY_TASK_DIR := $(CURDIR)
-include $(dir $(lastword $(MAKEFILE_LIST)))../Makefile
+include $(_SCRIPTS_DIR)../Makefile
 include $(REPO_ROOT)/Multisig.mk
 
 PROJECT_DIR := $(REPO_ROOT)/active/evm

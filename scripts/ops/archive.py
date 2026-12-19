@@ -20,6 +20,7 @@ from scripts.ops.common import (
 
 INVOCATION_DIRS = {"config", "records", "signatures"}
 INVOCATION_FILES = {"status.json"}
+EPHEMERAL_DIRS = ("lib", "out", "cache")
 
 
 def _validate_config_networks(task):
@@ -64,13 +65,18 @@ def _require_archive_sources(repo, task, networks):
 
 
 def _snapshot_archive_metadata(repo, target, networks):
-    if not (target / "foundry.toml").exists():
-        shutil.copy2(repo / "active/evm/foundry.toml", target / "foundry.toml")
+    written = []
+    foundry_target = target / "foundry.toml"
+    if not foundry_target.exists():
+        shutil.copy2(repo / "active/evm/foundry.toml", foundry_target)
+        written.append(foundry_target)
     for selected in networks:
         network_snapshot = target / "config" / selected / "network.env"
         if os.path.lexists(network_snapshot):
             raise ValueError("network.env is reserved for the archive snapshot")
         shutil.copy2(repo / "config" / f"{selected}.env", network_snapshot)
+        written.append(network_snapshot)
+    return written
 
 
 def archive_standby(repo, task, network, date):
@@ -172,6 +178,8 @@ def archive_active(repo, task_id="", task_dir=None):
     destination = repo / "archive/evm" / task_id
     if os.path.lexists(destination):
         raise ValueError(f"destination already exists: archive/evm/{task_id}")
+    if any(os.path.lexists(task / name) for name in EPHEMERAL_DIRS):
+        raise ValueError("clean local build/dependency directories (lib, out, cache) before archiving")
     all_files = snapshot_files(task)
     networks = _validate_config_networks(task)
     _validate_finalized_status(task, "active")
@@ -179,11 +187,14 @@ def archive_active(repo, task_id="", task_dir=None):
     destination.parent.mkdir(parents=True, exist_ok=True)
     rel_source = task.relative_to(repo).as_posix()
     rel_dest = destination.relative_to(repo).as_posix()
-    if _has_tracked_files(repo, rel_source):
+    tracked = _has_tracked_files(repo, rel_source)
+    if tracked:
         git(repo, "mv", "--", rel_source, rel_dest)
     else:
         shutil.move(str(task), str(destination))
-    _snapshot_archive_metadata(repo, destination, networks)
+    written = _snapshot_archive_metadata(repo, destination, networks)
+    if tracked and written:
+        git(repo, "add", "--", *(p.relative_to(repo).as_posix() for p in written))
     archived = snapshot_files(destination)
     if any(archived.get(name) != data for name, data in all_files.items()):
         raise ValueError("archive artifact verification failed")

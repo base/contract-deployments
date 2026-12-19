@@ -1,7 +1,8 @@
-include $(dir $(lastword $(MAKEFILE_LIST)))TaskNetwork.mk
+_SCRIPTS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+include $(_SCRIPTS_DIR)TaskNetwork.mk
 
 ACTIVE_TASK_DIR := $(CURDIR)
-include $(dir $(lastword $(MAKEFILE_LIST)))../Makefile
+include $(_SCRIPTS_DIR)../Makefile
 include $(REPO_ROOT)/Multisig.mk
 
 PROJECT_DIR := $(REPO_ROOT)/active/evm
@@ -20,4 +21,4 @@ SIGNER_TOOL_PATH := $(REPO_ROOT)/signer-tool
 VALIDATIONS_DIR := $(CURDIR)/config/$(TASK_NETWORK)/validations
 TASK_ORIGIN_DIR := $(CURDIR)/config/$(TASK_NETWORK)
 SIGNATURE_DIR := $(CURDIR)/signatures/$(TASK_NETWORK)
-RPC_URL ?= $(L1_RPC_URL)
+RPC_URL := $(L1_RPC_URL)
