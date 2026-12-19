@@ -3,7 +3,16 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
 import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
 
 from scripts.tests.test_standby_lifecycle import ROOT, StandbyFixture, copy_canonical_task, run
 
@@ -51,6 +60,7 @@ class StandbyValidation(StandbyFixture):
             SIGNER_SMOKE_MARKER=str(self.repo / "opened"),
         )
         (self.repo / "signer-tool").mkdir()
+        (self.repo / "active/evm/tasks").mkdir(parents=True, exist_ok=True)
         overrides = self.repo / "offline.mk"
         overrides.write_text(".PHONY: bootstrap-mise checkout-signer-tool deps-signer-tool\nbootstrap-mise checkout-signer-tool deps-signer-tool: ; @true\n")
         self.options = ("-f", "Makefile", "-f", str(overrides))
@@ -224,3 +234,182 @@ class StandbyValidation(StandbyFixture):
                 self.assertEqual((self.repo / "opened").read_text(), "opened")
                 self.assertEqual({name: data for name, data in self.snapshot().items() if not name.startswith("config/")}, canonical)
                 self.assertFalse((self.repo / "active/evm/records").exists())
+
+
+def _http_request(url, method="GET", headers=None, payload=None, timeout=15):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return response.status, response.headers, response.read().decode()
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, error.headers, error.read().decode()
+
+
+class SignerServerContract(unittest.TestCase):
+    """Black-box HTTP contract tests against the pinned task-signing-tool dev server."""
+
+    def _start_signer_server(self, repo, marker):
+        signer = Path(os.environ["STANDBY_SIGNER_HOME"]).resolve()
+        node = run("mise", "-C", str(ROOT), "which", "node", cwd=ROOT)
+        self.assertEqual(node.returncode, 0, node.stderr)
+        node_bin = Path(node.stdout.strip())
+        stub_bin = repo / ".stub-bin"
+        stub_bin.mkdir(exist_ok=True)
+        mise_stub = stub_bin / "mise"
+        mise_stub.write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n%s" "${RECORD_STATE_DIFF:-}" "$*" > "$CONTRACT_FORGE_MARKER"\n'
+            'exit 73\n'
+        )
+        mise_stub.chmod(0o755)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        log_path = repo / ".signer-dev.log"
+        env = dict(
+            os.environ,
+            PATH=f"{stub_bin}:{node_bin.parent}:{os.environ['PATH']}",
+            NEXT_TELEMETRY_DISABLED="1",
+            CONTRACT_FORGE_MARKER=str(marker),
+        )
+        next_bin = signer / "node_modules/next/dist/bin/next"
+        with open(log_path, "w") as log_file:
+            proc = subprocess.Popen(
+                [str(node_bin), str(next_bin), "dev", "--turbopack", "-H", "127.0.0.1", "-p", str(port), str(signer)],
+                cwd=repo, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+
+        def stop_server():
+            if proc.poll() is not None:
+                return
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+
+        self.addCleanup(stop_server)
+        base_url = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 60
+        last_error = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                self.fail(f"signer dev server exited early ({proc.returncode}):\n{log_path.read_text()}")
+            try:
+                status, _, _ = _http_request(f"{base_url}/api/upgrades?readyToSign=true", timeout=5)
+                if status == 200:
+                    return base_url
+            except OSError as error:
+                last_error = error
+            time.sleep(0.5)
+        self.fail(f"signer dev server did not become ready ({last_error}):\n{log_path.read_text()}")
+
+    def test_signer_server_discovers_repo_tasks_and_validates_committed_profiles(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        repo = Path(temp.name).resolve()
+        (repo / "active/evm/tasks").mkdir(parents=True)
+        if (ROOT / "active/evm/script").is_dir():
+            shutil.copytree(ROOT / "active/evm/script", repo / "active/evm/script")
+        canonical_ops = sorted(p.name for p in (ROOT / "standby/evm/tasks").iterdir() if p.is_dir())
+        self.assertGreater(len(canonical_ops), 0)
+        for op in canonical_ops:
+            copy_canonical_task(ROOT / "standby/evm/tasks" / op, repo / "standby/evm/tasks" / op)
+
+        marker = repo / ".forge-marker"
+        base_url = self._start_signer_server(repo, marker)
+
+        # 1. Server renders the UI with CSP and rejects non-loopback Host headers.
+        status, headers, _ = _http_request(f"{base_url}/", timeout=20)
+        self.assertEqual(status, 200)
+        self.assertIn("default-src", headers.get("Content-Security-Policy", ""))
+        status, _, _ = _http_request(f"{base_url}/api/upgrades?readyToSign=true", headers={"Host": "evil.example:3000"})
+        self.assertEqual(status, 403)
+        status, _, _ = _http_request(
+            f"{base_url}/api/validate", method="POST", headers={"Content-Type": "application/json"},
+            payload={"upgradeId": "delay-upgrade-activation", "network": "mainnet", "userType": "base-signer"},
+        )
+        self.assertEqual(status, 403)
+
+        # 2. Canonical standby operations without invocations must not appear in discovery.
+        status, _, body = _http_request(f"{base_url}/api/upgrades?readyToSign=true")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), [])
+
+        # 3. Adding a mainnet standby invocation makes it discoverable and validatable.
+        inv_config = repo / "standby/evm/tasks/delay-upgrade-activation/config/mainnet"
+        (inv_config / "validations").mkdir(parents=True)
+        (inv_config / "README.md").write_text("# Fixture delay\n\nStatus: READY TO SIGN\n")
+        (inv_config / "validations/base-signer.json").write_text(json.dumps({
+            "cmd": (
+                "UPGRADE_ID=0 mise exec -- forge script --rpc-url http://127.0.0.1:1 "
+                "../../standby/evm/tasks/delay-upgrade-activation/script/DelayUpgradeActivation.s.sol:DelayUpgradeActivation "
+                "--sig sign(address[]) [] --sender 0x0000000000000000000000000000000000009999"
+            ),
+            "ledgerId": 0,
+            "rpcUrl": "http://127.0.0.1:1",
+            "skipTaskOriginValidation": True,
+            "expectedDomainAndMessageHashes": {
+                "address": "0x000000000000000000000000000000000000bEEF",
+                "domainHash": "0x" + "11" * 32,
+                "messageHash": "0x" + "22" * 32,
+            },
+            "stateOverrides": [],
+            "stateChanges": [],
+        }))
+        status, _, body = _http_request(f"{base_url}/api/upgrades?readyToSign=true")
+        self.assertEqual(status, 200)
+        discovered = json.loads(body)
+        self.assertEqual([(item["id"], item["lifecycle"], item["network"]) for item in discovered], [
+            ("delay-upgrade-activation", "standby", "mainnet"),
+        ])
+        status, _, body = _http_request(f"{base_url}/api/upgrade-config?network=mainnet&upgradeId=delay-upgrade-activation")
+        self.assertEqual(status, 200)
+        self.assertEqual([opt["name"] for opt in json.loads(body)["configOptions"]], ["base-signer"])
+        status, _, body = _http_request(
+            f"{base_url}/api/validate", method="POST",
+            headers={"Content-Type": "application/json", "Origin": base_url},
+            payload={"upgradeId": "delay-upgrade-activation", "network": "mainnet", "userType": "base-signer"},
+        )
+        self.assertEqual(status, 500, body)
+        self.assertIn("forge command failed with exit code 73", body)
+        self.assertTrue(marker.read_text().startswith("true\n"))
+
+        # 4. Every committed validation profile in this repo must parse and pass command/path checks.
+        committed = []
+        copied_configs = set()
+        for tree in ("active", "standby"):
+            tasks_dir = ROOT / tree / "evm/tasks"
+            if not tasks_dir.is_dir():
+                continue
+            for profile_path in sorted(tasks_dir.glob("*/config/*/validations/*.json")):
+                task_id = profile_path.parents[3].name
+                network = profile_path.parents[1].name
+                committed.append((tree, task_id, network, profile_path))
+                dest_task = repo / tree / "evm/tasks" / task_id
+                src_task = ROOT / tree / "evm/tasks" / task_id
+                if (src_task / "script").is_dir() and not (dest_task / "script").exists():
+                    shutil.copytree(src_task / "script", dest_task / "script")
+                dest_cfg = dest_task / "config" / network
+                if dest_cfg not in copied_configs:
+                    if dest_cfg.exists():
+                        shutil.rmtree(dest_cfg)
+                    shutil.copytree(src_task / "config" / network, dest_cfg)
+                    copied_configs.add(dest_cfg)
+        for tree, task_id, network, profile_path in committed:
+            with self.subTest(profile=str(profile_path.relative_to(ROOT))):
+                marker.unlink(missing_ok=True)
+                profile_data = json.loads(profile_path.read_text())
+                status, _, body = _http_request(
+                    f"{base_url}/api/validate", method="POST",
+                    headers={"Content-Type": "application/json", "Origin": base_url},
+                    payload={"upgradeId": task_id, "network": network, "userType": profile_path.stem},
+                )
+                self.assertNotIn(status, (400, 403, 404, 422), f"{profile_path}: {status} {body}")
+                if profile_data.get("skipTaskOriginValidation") is True:
+                    self.assertEqual(status, 500, body)
+                    self.assertIn("forge command failed with exit code 73", body)
+                    self.assertTrue(marker.read_text().startswith("true\n"))

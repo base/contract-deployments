@@ -149,7 +149,7 @@ task-deps:
 ##
 # Task Signer Tool
 ##
-SIGNER_TOOL_COMMIT=8e059b65ddf936f2fcfd3c820544f8576f74bd35
+SIGNER_TOOL_COMMIT=c3d45541e73ba7c463ed1171d3014969a35ba205
 SIGNER_TOOL_PATH=signer-tool
 
 .PHONY: checkout-signer-tool
@@ -162,7 +162,6 @@ checkout-signer-tool:
 	git remote add origin https://github.com/base/task-signing-tool.git; \
 	git fetch --depth=1 origin $(SIGNER_TOOL_COMMIT); \
 	git reset --hard FETCH_HEAD
-	sh $(REPO_ROOT)/scripts/apply-signer-standby.sh $(SIGNER_TOOL_PATH)
 
 # Checkout and install signer-tool dependencies (used as a prerequisite by gen-validation targets)
 .PHONY: deps-signer-tool
