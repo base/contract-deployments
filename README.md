@@ -99,14 +99,14 @@ All address variables are prefixed with `export` so they are available to child 
 
 ## Directory structure
 
-Active EVM tasks share the Foundry project under `active/evm/`, while each task owns its Makefile, facilitator guide, network configurations, signatures, and execution records. Reusable operation scripts live under `script/common/<category>/`; one-off scripts stay with their task.
+Active EVM tasks share the Foundry project under `active/evm/`, while each task owns its Makefile, facilitator guide, network configurations, signatures, and execution records. Reusable EVM operations live as pre-reviewed standby tasks under `standby/evm/tasks/`; `active/evm/script/common/pause/` provides shared incident-response pause pre-signing helpers and its execution script, and one-off scripts stay with their task.
 
 ```text
 active/evm/
 ├── foundry.toml                 # shared Foundry configuration
 ├── script/
-│   └── common/                  # reusable scripts, shared across tasks
-│       └── <category>/          # bridge, funding, gas, ownership, safe, superchain
+│   └── common/
+│       └── pause/               # shared incident-response pause helpers and PauseSuperchainConfig.s.sol
 └── tasks/
     └── <YYYY-MM-DD-task-name>/
         ├── Makefile             # task dependencies, validation, approvals, and execution
@@ -134,7 +134,7 @@ Run task commands from `active/evm/tasks/<task-id>/`. A task with multiple netwo
 
 One task directory represents one logical operation across its intended network rollouts. Add sibling `config/<network>/` directories and keep the task active until all intended networks are executed or canceled and their final artifacts are committed. Do not run `make archive-task` between network rollouts.
 
-Reusable scripts are documented in [`active/evm/script/common/README.md`](active/evm/script/common/README.md). To install dependencies for the shared project without selecting a task, invoke the root Makefile with a project directory and explicit contracts commit:
+Incident-response pause helpers are documented in [`active/evm/script/common/README.md`](active/evm/script/common/README.md); other reusable operations live under `standby/evm/tasks/`. To install dependencies for the shared project without selecting a task, invoke the root Makefile with a project directory and explicit contracts commit:
 
 ```bash
 make deps PROJECT_DIR="$PWD/active/evm" BASE_CONTRACTS_COMMIT=<commit>
@@ -212,11 +212,11 @@ To adopt an existing task, run `python3 -B scripts/task-status.py add-network <t
 
 ## CI script validation
 
-The GitHub Actions workflow validates shared active scripts and canonical standby Solidity on every pull request and push to `main`.
+The GitHub Actions workflow validates shared pause scripts and helpers, active task Solidity, and canonical standby Solidity on every pull request and push to `main`.
 
 **What CI checks:**
 
-1. `forge fmt --check script/` and `forge build` check the shared active project.
+1. `forge fmt --check script/` and `forge build` check the shared active project (`active/evm/script/`); `python3 -B scripts/check-active-evm-tasks.py fmt` and `python3 -B scripts/check-active-evm-tasks.py build` format-check and compile active EVM task scripts.
 2. `forge fmt --root . --check standby/evm/tasks/ scripts/tests/*.sol` checks standby formatting. The delay script compiles against the shared active project's dependencies; verifier rotation builds and tests in an isolated fixture against its supported v8.4.0.rc2 pin.
 3. `sh scripts/tests/run-standby-solidity.sh` tests delay invariants against local ProtocolVersions proxies. `STANDBY_OPERATION=update-verifier-hashes sh scripts/tests/run-standby-solidity.sh` installs the supported pin, format-checks and builds canonical scripts, and tests verifier deployment, prechecks, factory write scope, and postchecks without RPC or credentials.
 4. `python3 -B -m unittest scripts.tests.test_standby_lifecycle -v` checks lossless archival and Make guards in temporary Git repositories without RPC or credentials.

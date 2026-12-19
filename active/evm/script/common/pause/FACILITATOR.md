@@ -14,7 +14,7 @@ include $(REPO_ROOT)/config/$(TASK_NETWORK).env
 include config/$(TASK_NETWORK)/.env
 
 RPC_URL := $(L1_RPC_URL)
-SCRIPT_NAME := script/common/superchain/PauseSuperchainConfig.s.sol:PauseSuperchainConfig
+SCRIPT_NAME := script/common/pause/PauseSuperchainConfig.s.sol:PauseSuperchainConfig
 export INCIDENT_MULTISIG SYSTEM_CONFIG
 
 .PHONY: execute-pause
