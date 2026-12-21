@@ -15,5 +15,6 @@ git -C "$signer" fetch -q --depth=1 origin "$pin"
 git -C "$signer" reset -q --hard FETCH_HEAD
 cd "$signer"
 "$npm" ci --ignore-scripts --no-audit --no-fund
+"$npm" run build
 cd "$root"
 STANDBY_SIGNER_HOME="$signer" python3 -B -m unittest scripts.tests.test_standby_validation -v

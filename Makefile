@@ -172,7 +172,8 @@ deps-signer-tool: bootstrap-mise checkout-signer-tool
 sign-task: bootstrap-mise checkout-signer-tool
 	cd $(SIGNER_TOOL_PATH) && \
 	$(MISE_EXEC) npm ci --ignore-scripts && \
-	$(MISE_EXEC) npm run dev
+	$(MISE_EXEC) npm run build && \
+	$(MISE_EXEC) npm run start
 
 # Task origin signature variables (auto-derived, overridable).
 # Legacy task subdirectories sign their own folder by default. Active EVM tasks
