@@ -236,15 +236,32 @@ class StandbyValidation(StandbyFixture):
                 self.assertFalse((self.repo / "active/evm/records").exists())
 
 
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _http_request(url, method="GET", headers=None, payload=None, timeout=15):
     data = None if payload is None else json.dumps(payload).encode()
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with _LOOPBACK_OPENER.open(req, timeout=timeout) as response:
             return response.status, response.headers, response.read().decode()
     except urllib.error.HTTPError as error:
         with error:
             return error.code, error.headers, error.read().decode()
+
+
+def _dev_server_args(signer):
+    package = json.loads((signer / "package.json").read_text())
+    tokens = shlex.split(package["scripts"]["dev"])
+    env_overrides = {}
+    index = 0
+    while index < len(tokens) and "=" in tokens[index]:
+        key, value = tokens[index].split("=", 1)
+        env_overrides[key] = value
+        index += 1
+    if index >= len(tokens) or tokens[index] != "next":
+        raise ValueError(f"unexpected signer dev script: {package['scripts']['dev']}")
+    return env_overrides, tokens[index + 1:]
 
 
 class SignerServerContract(unittest.TestCase):
@@ -255,41 +272,60 @@ class SignerServerContract(unittest.TestCase):
         node = run("mise", "-C", str(ROOT), "which", "node", cwd=ROOT)
         self.assertEqual(node.returncode, 0, node.stderr)
         node_bin = Path(node.stdout.strip())
+        dev_env, next_args = _dev_server_args(signer)
+        signer_cwd = repo / "signer-tool"
+        signer_cwd.mkdir()
+        next_cache = signer / ".next"
+        had_next_cache = next_cache.exists()
         stub_bin = repo / ".stub-bin"
         stub_bin.mkdir(exist_ok=True)
-        mise_stub = stub_bin / "mise"
-        mise_stub.write_text(
+        stub_script = (
             '#!/bin/sh\n'
             'printf "%s\\n%s" "${RECORD_STATE_DIFF:-}" "$*" > "$CONTRACT_FORGE_MARKER"\n'
             'exit 73\n'
         )
-        mise_stub.chmod(0o755)
+        for tool in ("mise", "forge"):
+            stub = stub_bin / tool
+            stub.write_text(stub_script)
+            stub.chmod(0o755)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         log_path = repo / ".signer-dev.log"
         env = dict(
             os.environ,
+            **dev_env,
             PATH=f"{stub_bin}:{node_bin.parent}:{os.environ['PATH']}",
-            NEXT_TELEMETRY_DISABLED="1",
             CONTRACT_FORGE_MARKER=str(marker),
         )
         next_bin = signer / "node_modules/next/dist/bin/next"
         with open(log_path, "w") as log_file:
             proc = subprocess.Popen(
-                [str(node_bin), str(next_bin), "dev", "--turbopack", "-H", "127.0.0.1", "-p", str(port), str(signer)],
-                cwd=repo, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
+                [str(node_bin), str(next_bin), *next_args, "-p", str(port), str(signer)],
+                cwd=signer_cwd, env=env, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True,
             )
 
         def stop_server():
-            if proc.poll() is not None:
-                return
-            os.killpg(proc.pid, signal.SIGTERM)
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait(timeout=5)
+            # Reap any grandchildren (e.g. next-server) before temp dir cleanup.
+            try:
                 os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=5)
+            except ProcessLookupError:
+                pass
+            if not had_next_cache and next_cache.exists():
+                shutil.rmtree(next_cache, ignore_errors=True)
 
         self.addCleanup(stop_server)
         base_url = f"http://127.0.0.1:{port}"
@@ -307,6 +343,17 @@ class SignerServerContract(unittest.TestCase):
             time.sleep(0.5)
         self.fail(f"signer dev server did not become ready ({last_error}):\n{log_path.read_text()}")
 
+    def _assert_simulation_reached_stub(self, base_url, marker, task_id, network, user_type):
+        marker.unlink(missing_ok=True)
+        status, _, body = _http_request(
+            f"{base_url}/api/validate", method="POST",
+            headers={"Content-Type": "application/json", "Origin": base_url},
+            payload={"upgradeId": task_id, "network": network, "userType": user_type},
+        )
+        self.assertEqual(status, 500, body)
+        self.assertIn("forge command failed with exit code 73", body)
+        self.assertTrue(marker.read_text().startswith("true\n"))
+
     def test_signer_server_discovers_repo_tasks_and_validates_committed_profiles(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -322,28 +369,34 @@ class SignerServerContract(unittest.TestCase):
         marker = repo / ".forge-marker"
         base_url = self._start_signer_server(repo, marker)
 
-        # 1. Server renders the UI with CSP and rejects non-loopback Host headers.
+        # 1. Server renders the UI with CSP and enforces loopback Host and Origin checks.
         status, headers, _ = _http_request(f"{base_url}/", timeout=20)
         self.assertEqual(status, 200)
         self.assertIn("default-src", headers.get("Content-Security-Policy", ""))
         status, _, _ = _http_request(f"{base_url}/api/upgrades?readyToSign=true", headers={"Host": "evil.example:3000"})
         self.assertEqual(status, 403)
-        status, _, _ = _http_request(
-            f"{base_url}/api/validate", method="POST", headers={"Content-Type": "application/json"},
-            payload={"upgradeId": "delay-upgrade-activation", "network": "mainnet", "userType": "base-signer"},
-        )
-        self.assertEqual(status, 403)
+        for endpoint, payload in (
+            ("/api/validate", {"upgradeId": "delay-upgrade-activation", "network": "mainnet", "userType": "base-signer"}),
+            ("/api/install-deps", {"upgradeId": "delay-upgrade-activation", "network": "mainnet"}),
+        ):
+            status, _, _ = _http_request(
+                f"{base_url}{endpoint}", method="POST",
+                headers={"Content-Type": "application/json"},
+                payload=payload,
+            )
+            self.assertEqual(status, 403, endpoint)
 
         # 2. Canonical standby operations without invocations must not appear in discovery.
         status, _, body = _http_request(f"{base_url}/api/upgrades?readyToSign=true")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), [])
 
-        # 3. Adding a mainnet standby invocation makes it discoverable and validatable.
-        inv_config = repo / "standby/evm/tasks/delay-upgrade-activation/config/mainnet"
+        # 3. Standby invocation discovery, config listing, install-deps, and validate paths.
+        inv_task = repo / "standby/evm/tasks/delay-upgrade-activation"
+        inv_config = inv_task / "config/mainnet"
         (inv_config / "validations").mkdir(parents=True)
         (inv_config / "README.md").write_text("# Fixture delay\n\nStatus: READY TO SIGN\n")
-        (inv_config / "validations/base-signer.json").write_text(json.dumps({
+        base_profile = {
             "cmd": (
                 "UPGRADE_ID=0 mise exec -- forge script --rpc-url http://127.0.0.1:1 "
                 "../../standby/evm/tasks/delay-upgrade-activation/script/DelayUpgradeActivation.s.sol:DelayUpgradeActivation "
@@ -359,7 +412,14 @@ class SignerServerContract(unittest.TestCase):
             },
             "stateOverrides": [],
             "stateChanges": [],
-        }))
+        }
+        (inv_config / "validations/base-signer.json").write_text(json.dumps(base_profile))
+        origin_profile = {
+            key: value for key, value in base_profile.items() if key != "skipTaskOriginValidation"
+        }
+        origin_profile["taskOriginConfig"] = {"taskCreator": {"commonName": "fixture@example.invalid"}}
+        (inv_config / "validations/security-council-signer.json").write_text(json.dumps(origin_profile))
+
         status, _, body = _http_request(f"{base_url}/api/upgrades?readyToSign=true")
         self.assertEqual(status, 200)
         discovered = json.loads(body)
@@ -368,15 +428,42 @@ class SignerServerContract(unittest.TestCase):
         ])
         status, _, body = _http_request(f"{base_url}/api/upgrade-config?network=mainnet&upgradeId=delay-upgrade-activation")
         self.assertEqual(status, 200)
-        self.assertEqual([opt["name"] for opt in json.loads(body)["configOptions"]], ["base-signer"])
+        self.assertEqual(
+            [opt["name"] for opt in json.loads(body)["configOptions"]],
+            ["base-signer", "security-council-signer"],
+        )
+
+        # POST /api/install-deps must pass TASK_NETWORK on the make command line in the standby task dir.
+        (inv_task / "Makefile").write_text(
+            'ifneq ($(origin TASK_NETWORK),command line)\n'
+            '$(error TASK_NETWORK must come from command line)\n'
+            'endif\n'
+            'deps:\n'
+            '\t@test "$(TASK_NETWORK)" = mainnet\n'
+            '\t@printf "%s" "$(TASK_NETWORK)" > config/mainnet/deps-result\n'
+        )
+        status, _, body = _http_request(
+            f"{base_url}/api/install-deps", method="POST",
+            headers={"Content-Type": "application/json", "Origin": base_url},
+            payload={"upgradeId": "delay-upgrade-activation", "network": "mainnet"},
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"success": True})
+        self.assertEqual((inv_config / "deps-result").read_text(), "mainnet")
+
+        # Validate both skipTaskOriginValidation and task-origin-enabled standby profiles.
+        self._assert_simulation_reached_stub(base_url, marker, "delay-upgrade-activation", "mainnet", "base-signer")
+        marker.unlink(missing_ok=True)
         status, _, body = _http_request(
             f"{base_url}/api/validate", method="POST",
             headers={"Content-Type": "application/json", "Origin": base_url},
-            payload={"upgradeId": "delay-upgrade-activation", "network": "mainnet", "userType": "base-signer"},
+            payload={"upgradeId": "delay-upgrade-activation", "network": "mainnet", "userType": "security-council-signer"},
         )
-        self.assertEqual(status, 500, body)
-        self.assertIn("forge command failed with exit code 73", body)
-        self.assertTrue(marker.read_text().startswith("true\n"))
+        self.assertEqual(status, 200, body)
+        origin_response = json.loads(body)
+        self.assertTrue(origin_response["success"])
+        self.assertTrue(origin_response["data"]["taskOriginValidation"]["enabled"])
+        self.assertFalse(marker.exists())
 
         # 4. Every committed validation profile in this repo must parse and pass command/path checks.
         committed = []
@@ -398,18 +485,39 @@ class SignerServerContract(unittest.TestCase):
                     if dest_cfg.exists():
                         shutil.rmtree(dest_cfg)
                     shutil.copytree(src_task / "config" / network, dest_cfg)
+                    src_sigs = src_task / "signatures" / network
+                    dest_sigs = dest_task / "signatures" / network
+                    if src_sigs.is_dir() and not dest_sigs.exists():
+                        shutil.copytree(src_sigs, dest_sigs)
                     copied_configs.add(dest_cfg)
         for tree, task_id, network, profile_path in committed:
             with self.subTest(profile=str(profile_path.relative_to(ROOT))):
-                marker.unlink(missing_ok=True)
                 profile_data = json.loads(profile_path.read_text())
-                status, _, body = _http_request(
-                    f"{base_url}/api/validate", method="POST",
-                    headers={"Content-Type": "application/json", "Origin": base_url},
-                    payload={"upgradeId": task_id, "network": network, "userType": profile_path.stem},
-                )
-                self.assertNotIn(status, (400, 403, 404, 422), f"{profile_path}: {status} {body}")
                 if profile_data.get("skipTaskOriginValidation") is True:
-                    self.assertEqual(status, 500, body)
-                    self.assertIn("forge command failed with exit code 73", body)
-                    self.assertTrue(marker.read_text().startswith("true\n"))
+                    self._assert_simulation_reached_stub(base_url, marker, task_id, network, profile_path.stem)
+                else:
+                    # A task-origin-enabled profile either verifies all signatures and reaches the
+                    # forge stub (500 + exit 73 + marker) or stops at task-origin failure (200).
+                    # Any other 500 (such as missing taskOriginConfig) must fail.
+                    marker.unlink(missing_ok=True)
+                    status, _, body = _http_request(
+                        f"{base_url}/api/validate", method="POST",
+                        headers={"Content-Type": "application/json", "Origin": base_url},
+                        payload={"upgradeId": task_id, "network": network, "userType": profile_path.stem},
+                    )
+                    if status == 500:
+                        self.assertIn("forge command failed with exit code 73", body)
+                        self.assertTrue(marker.read_text().startswith("true\n"))
+                    else:
+                        self.assertEqual(status, 200, f"{profile_path}: {status} {body}")
+                        origin_result = json.loads(body)
+                        self.assertTrue(origin_result["success"], body)
+                        self.assertTrue(origin_result["data"]["taskOriginValidation"]["enabled"], body)
+                        self.assertFalse(marker.exists())
+                        probe_name = f"{profile_path.stem}-contract-check"
+                        probe_path = repo / tree / "evm/tasks" / task_id / "config" / network / "validations" / f"{probe_name}.json"
+                        probe_path.write_text(json.dumps({**profile_data, "skipTaskOriginValidation": True}))
+                        try:
+                            self._assert_simulation_reached_stub(base_url, marker, task_id, network, probe_name)
+                        finally:
+                            probe_path.unlink(missing_ok=True)
