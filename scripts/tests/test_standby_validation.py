@@ -317,6 +317,14 @@ class SignerServerContract(unittest.TestCase):
             PATH=f"{stub_bin}:{node_bin.parent}:{os.environ['PATH']}",
             CONTRACT_FORGE_MARKER=str(cls.marker),
         )
+        start_tokens = shlex.split(json.loads((signer / "package.json").read_text())["scripts"]["start"])
+        next_args = start_tokens[start_tokens.index("next") + 1:] if "next" in start_tokens else []
+        if next_args[:1] != ["start"] or not any(
+            next_args[i:i + 2] in (["-H", "127.0.0.1"], ["--hostname", "127.0.0.1"])
+            or next_args[i] in ("-H=127.0.0.1", "--hostname=127.0.0.1")
+            for i in range(len(next_args))
+        ):
+            raise RuntimeError(f"signer start script must run 'next start' bound to 127.0.0.1: {start_tokens}")
         next_bin = signer / "node_modules/.bin/next"
         with open(log_path, "w") as log_file:
             proc = subprocess.Popen(

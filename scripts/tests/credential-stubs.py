@@ -100,6 +100,7 @@ def main():
         if Path.cwd() != (marker.parent / "signer-tool").resolve():
             raise ValueError("signer entry must run from the isolated signer checkout")
         if not marker.exists() or marker.read_text() != "built":
+            marker.write_text("started-without-build")
             raise ValueError("signer start must follow npm run build")
         marker.write_text("opened")
     elif args == ["npm", "ci", "--ignore-scripts"]:
