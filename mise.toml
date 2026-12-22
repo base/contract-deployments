@@ -14,7 +14,7 @@
 foundry = "1.5.1"
 
 # Node.js — required by the task-signing-tool (`npm ci`, `npx tsx` for
-# validation/task-origin scripts, and `next` via `npm run dev`).
+# validation/task-origin scripts, and `next` via `npm run build` / `npm run start`).
 node = "22.20.0"
 
 # Bun — pinned for compatibility with legacy/archived tasks and optional

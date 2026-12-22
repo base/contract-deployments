@@ -88,10 +88,20 @@ def main():
             env["STANDBY_ADDRESSES_OUT"] = str(out.parent.parent / "addresses.json")
         signer = Path(os.environ["STANDBY_SIGNER_HOME"])
         subprocess.run([os.environ["PINNED_NODE"], str(signer / "node_modules/tsx/dist/cli.mjs"), *args[2:]], cwd=signer, env=env, check=True)
-    elif args[:3] == ["npm", "run", "dev"]:
+    elif args[:3] == ["npm", "run", "build"]:
+        marker = Path(os.environ["SIGNER_SMOKE_MARKER"])
+        if Path.cwd() != (marker.parent / "signer-tool").resolve():
+            raise ValueError("signer build must run from the isolated signer checkout")
+        if os.environ.get("SIGNER_FAIL_NPM_BUILD") == "1":
+            sys.exit(1)
+        marker.write_text("built")
+    elif args[:3] == ["npm", "run", "start"]:
         marker = Path(os.environ["SIGNER_SMOKE_MARKER"])
         if Path.cwd() != (marker.parent / "signer-tool").resolve():
             raise ValueError("signer entry must run from the isolated signer checkout")
+        if not marker.exists() or marker.read_text() != "built":
+            marker.write_text("started-without-build")
+            raise ValueError("signer start must follow npm run build")
         marker.write_text("opened")
     elif args == ["npm", "ci", "--ignore-scripts"]:
         if os.environ.get("SIGNER_FAIL_NPM_CI") == "1":
