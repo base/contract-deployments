@@ -313,7 +313,7 @@ class StandbyLifecycle(StandbyFixture):
         result = self.make("prepare", "../escape")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("invalid", result.stdout + result.stderr)
-        result = run("python3", str(self.repo / "scripts/standby-task.py"), "archive", "--repo", str(self.repo / "elsewhere"), "--task", str(self.task), "--network", "local", "--date", "2026-10-14", cwd=self.repo)
+        result = run("python3", str(self.repo / "scripts/archive-task.py"), "standby", "--repo", str(self.repo / "elsewhere"), "--task", str(self.task), "--network", "local", "--date", "2026-10-14", cwd=self.repo)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must be a canonical standby task", result.stderr)
         link = self.config / "linked-signatures"

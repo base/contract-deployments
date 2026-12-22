@@ -339,6 +339,7 @@ class OpsPackageAndShims(TaskFixture):
             "standby-task.py",
             "validation-drift.py",
             "check-active-evm-tasks.py",
+            "archive-task.py",
         ):
             with self.subTest(shim=shim):
                 result = run("python3", "-B", str(self.repo / "scripts" / shim), "--help", cwd=outside, env=env)
