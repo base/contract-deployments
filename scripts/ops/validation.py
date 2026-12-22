@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check task input fingerprints offline and compare regenerated signer validations."""
 
 import argparse
@@ -10,6 +9,7 @@ import shlex
 import subprocess
 import sys
 
+from scripts.ops.common import REPO_ROOT_DEFAULT, is_finalized_network
 
 HINT = "Regenerate with the task's gen-validation targets on an internal machine, then review the diff."
 DEPENDENCY_DIRS = {"lib", "node_modules", "vendor", "dependencies"}
@@ -21,25 +21,6 @@ def read_json(path):
     if not isinstance(data, dict):
         raise ValueError(f"{path}: validation must be a JSON object")
     return data
-
-
-FINALIZED_STATUS_RE = re.compile(
-    r"(?:EXECUTED|CANCELED)(?:\s+https?://\S+)?|\[(?:EXECUTED|CANCELED)\]\(https?://[^\s)]+\)"
-)
-
-
-def is_finalized_network(config_dir):
-    """Return True when config_dir/README.md declares a single EXECUTED or CANCELED status."""
-    readme = config_dir / "README.md"
-    if not readme.is_file():
-        return False
-    # Keep the finalized-status rule aligned with the standby archive guard.
-    statuses = [
-        line.removeprefix("Status:").strip()
-        for line in readme.read_text(encoding="utf-8").splitlines()[:20]
-        if line.startswith("Status:")
-    ]
-    return len(statuses) == 1 and FINALIZED_STATUS_RE.fullmatch(statuses[0]) is not None
 
 
 def repo_for_task(task):
@@ -320,7 +301,7 @@ def compare(args):
     return 0
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     stamping = commands.add_parser("stamp")
@@ -329,21 +310,17 @@ def main():
     stamping.add_argument("files", type=Path, nargs="+")
     stamping.set_defaults(func=stamp)
     checking = commands.add_parser("check")
-    checking.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    checking.add_argument("--repo", type=Path, default=REPO_ROOT_DEFAULT)
     checking.set_defaults(func=check)
     comparison = commands.add_parser("compare")
     comparison.add_argument("--network", required=True)
     comparison.add_argument("committed", type=Path)
     comparison.add_argument("regenerated", type=Path)
     comparison.set_defaults(func=compare)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         return args.func(args)
     except (OSError, ValueError) as error:
         print(f"validation-drift: {error}", file=sys.stderr)
         print(HINT, file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

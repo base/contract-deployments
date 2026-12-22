@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
+"""Standby EVM operation config validators and archival."""
+
 import argparse
-import datetime
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,19 +10,11 @@ import subprocess
 import sys
 import tempfile
 
-IDENTIFIER = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
+from scripts.ops import status
+from scripts.ops.common import identifier, iso_date
+
 INVOCATION_DIRS = {"config", "records", "signatures"}
 INVOCATION_FILES = {"status.json"}
-
-spec = importlib.util.spec_from_file_location("task_status", Path(__file__).with_name("task-status.py"))
-status = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(status)
-
-
-def identifier(value, label):
-    if not IDENTIFIER.fullmatch(value):
-        raise ValueError(f"invalid {label}: {value}")
-    return value
 
 
 def git(repo, *args):
@@ -186,11 +177,7 @@ def check_release_directory_disable(repo, task, network, contracts_commit=None):
 def archive(repo, task, network, date):
     identifier(task.name, "task identifier")
     identifier(network, "network identifier")
-    try:
-        if datetime.date.fromisoformat(date).isoformat() != date:
-            raise ValueError()
-    except ValueError:
-        raise ValueError(f"invalid task date: {date}") from None
+    iso_date(date, label="task date")
     if task != repo / "standby/evm/tasks" / task.name:
         raise ValueError("task must be a canonical standby task")
     all_files = files(task)
@@ -266,7 +253,7 @@ def archive(repo, task, network, date):
     print(f"Archived all finalized networks to {destination.relative_to(repo)}; standby canonical files unchanged")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     for command in (
@@ -285,7 +272,7 @@ def main():
         if command == "archive":
             target.add_argument("--date", required=True)
     sub.add_parser("skip-origin").add_argument("validation", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "skip-origin":
             content = json.loads(args.validation.read_text())
@@ -309,7 +296,3 @@ def main():
         print(f"standby-task: {error}", file=sys.stderr)
         return 1
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

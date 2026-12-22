@@ -1,16 +1,15 @@
-#!/usr/bin/env python3
+"""Scaffolding for active and standby EVM task invocations."""
+
 import argparse
 import datetime
-import importlib.util
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
 
-spec = importlib.util.spec_from_file_location("task_status", Path(__file__).with_name("task-status.py"))
-status = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(status)
+from scripts.ops import status
+from scripts.ops.common import REPO_ROOT_DEFAULT, identifier, iso_date
 
 MAKEFILE = """include ../../../../Makefile
 include $(REPO_ROOT)/Multisig.mk
@@ -93,21 +92,6 @@ Keep the task active until every intended network is executed or canceled and al
 """
 
 
-def identifier(value, label):
-    if not status.IDENTIFIER.fullmatch(value):
-        raise ValueError(f"invalid {label}: {value}")
-    return value
-
-
-def iso_date(value):
-    try:
-        if datetime.date.fromisoformat(value).isoformat() == value:
-            return value
-    except ValueError:
-        pass
-    raise ValueError(f"invalid TASK_DATE: {value}")
-
-
 def scaffold(repo, slug, task_id, operation, network, date):
     if sum(bool(value) for value in (slug, task_id, operation)) != 1:
         raise ValueError("provide exactly one of TASK_SLUG, TASK_ID, or STANDBY_OP")
@@ -171,20 +155,16 @@ def scaffold(repo, slug, task_id, operation, network, date):
     print(f"Next: follow {task.relative_to(repo)}/FACILITATOR.md, fill in config/{network}/.env and README.md, and keep status.json current. Run make check-task-status.")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--repo", type=Path, default=REPO_ROOT_DEFAULT)
     for flag in ("slug", "task-id", "standby-op", "network", "date"):
         variable = {"slug": "TASK_SLUG", "task-id": "TASK_ID", "standby-op": "STANDBY_OP", "network": "TASK_NETWORK", "date": "TASK_DATE"}[flag]
         parser.add_argument(f"--{flag}", default=os.environ.get(variable, ""))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         scaffold(args.repo.resolve(), args.slug, args.task_id, args.standby_op, args.network, args.date)
     except (OSError, ValueError) as error:
         print(f"new-task: {error}", file=sys.stderr)
         return 1
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

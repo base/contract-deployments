@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+"""Task status schema validation and status.json management."""
+
 import argparse
 import datetime
 import json
@@ -6,9 +7,14 @@ from pathlib import Path
 import re
 import sys
 
-IDENTIFIER = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
-SCHEMA = Path(__file__).with_name("task-status.schema.json")
-FINAL_STATUS = re.compile(r"(EXECUTED|CANCELED)(?:\s+https?://\S+)?|\[(EXECUTED|CANCELED)\]\(https?://[^\s)]+\)")
+from scripts.ops.common import (
+    FINAL_STATUS,
+    IDENTIFIER,
+    REPO_ROOT_DEFAULT,
+    readme_status_lines,
+)
+
+SCHEMA = Path(__file__).resolve().parents[1] / "task-status.schema.json"
 FINAL_STATUS_PREFIX = re.compile(r"EXECUTED|CANCELED|\[(?:EXECUTED|CANCELED)\]", re.IGNORECASE)
 
 
@@ -101,11 +107,10 @@ def check_task(task, kind):
             errors.append(f"{path}: networks.{network}.executed_tx must be non-null if and only if step is executed")
         readme = task / "config" / network / "README.md"
         try:
-            lines = readme.read_text().splitlines()[:20] if readme.is_file() else []
+            statuses = readme_status_lines(readme)
         except OSError as error:
             errors.append(f"{readme}: {error}")
             continue
-        statuses = [line.removeprefix("Status:").strip() for line in lines if line.startswith("Status:")]
         if any(FINAL_STATUS_PREFIX.match(value) and not FINAL_STATUS.fullmatch(value) for value in statuses):
             errors.append(f"{readme}: expected EXECUTED or CANCELED, optionally followed by an HTTP(S) URL, "
                           "or [EXECUTED](<url>) or [CANCELED](<url>) with an HTTP(S) URL")
@@ -162,15 +167,15 @@ def write_status(task, data):
     (task / "status.json").write_text(json.dumps(data, indent=2) + "\n")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     checker = sub.add_parser("check")
-    checker.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    checker.add_argument("--repo", type=Path, default=REPO_ROOT_DEFAULT)
     add = sub.add_parser("add-network")
     add.add_argument("task_dir", type=Path)
     add.add_argument("network")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "check":
             errors = check(args.repo.resolve())
@@ -186,7 +191,3 @@ def main():
         print(f"task-status: {error}", file=sys.stderr)
         return 1
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

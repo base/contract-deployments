@@ -1,9 +1,7 @@
-#!/usr/bin/env python3
 """Format-check and compile Solidity files under active/evm/tasks/."""
 
 import argparse
 from collections import defaultdict
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from scripts.ops.common import REPO_ROOT_DEFAULT, is_finalized_network
+
 SOL_SUBDIRS = ("src", "script", "test")
 ENV_COMMIT_RE = re.compile(r"^(?:export\s+)?BASE_CONTRACTS_COMMIT\s*=\s*(.*)$")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
@@ -21,10 +21,6 @@ LOCAL_FOUNDRY_SKIP = frozenset({"foundry.toml", "out", "cache", "broadcast", "re
 MISSING_TASK_DEPS_RE = re.compile(r"No rule to make target [`']task-deps'\.")
 PROBE_TIMEOUT = 60
 CMD_TIMEOUT = 600
-
-_spec = importlib.util.spec_from_file_location("validation_drift", Path(__file__).with_name("validation-drift.py"))
-validation_drift = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(validation_drift)
 
 
 def run_subprocess(cmd, *, timeout, label, **kwargs):
@@ -92,7 +88,7 @@ def resolve_task_commits(task_dir):
     if not net_dirs:
         raise ValueError(f"{task_dir.name}: no config/*/.env found")
 
-    pending_dirs = [d for d in net_dirs if not validation_drift.is_finalized_network(d)]
+    pending_dirs = [d for d in net_dirs if not is_finalized_network(d)]
     if not pending_dirs:
         if not any((d / ".env").is_file() for d in net_dirs):
             raise ValueError(f"{task_dir.name}: no config/*/.env found")
@@ -497,12 +493,11 @@ def build_tasks(repo, forge, make_env, installed_commit=""):
 
 
 def parse_args(argv=None):
-    default_repo = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     for name in ("fmt", "build", "check"):
         sub = subparsers.add_parser(name)
-        sub.add_argument("--repo", default=str(default_repo), help="Repository root path")
+        sub.add_argument("--repo", default=str(REPO_ROOT_DEFAULT), help="Repository root path")
         sub.add_argument("--forge", default=None, help="Path to forge binary")
         if name in ("build", "check"):
             sub.add_argument("--installed-commit", default="")
@@ -525,7 +520,3 @@ def main(argv=None):
     except (OSError, RuntimeError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -1,4 +1,3 @@
-import importlib.util
 from contextlib import redirect_stderr
 import io
 import json
@@ -10,12 +9,10 @@ import sys
 import tempfile
 import unittest
 
+from scripts.ops import active_tasks as MODULE
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/check-active-evm-tasks.py"
-
-SPEC = importlib.util.spec_from_file_location("check_active_evm_tasks", SCRIPT)
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
 
 COMMIT_A = "385f21a41f277d287db92fffe88dca41299162ea"
 COMMIT_B = "8c21f6d08a36b4059ae2bb8938f1e7e758a0e962"
