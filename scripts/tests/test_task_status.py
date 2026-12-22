@@ -332,7 +332,7 @@ class OpsPackageAndShims(TaskFixture):
         (shadow / "scripts/__init__.py").write_text("# competing scripts package\n")
         outside = self.repo / "elsewhere"
         outside.mkdir()
-        env = dict(os.environ, PYTHONPATH=f"{shadow}{os.pathsep}{self.repo}")
+        env = dict(os.environ, PYTHONPATH=str(shadow))
         for shim in (
             "task-status.py",
             "new-task.py",
@@ -343,8 +343,12 @@ class OpsPackageAndShims(TaskFixture):
             with self.subTest(shim=shim):
                 result = run("python3", "-B", str(self.repo / "scripts" / shim), "--help", cwd=outside, env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.config()
         result = run("python3", "-B", str(self.repo / "scripts/task-status.py"), "check", cwd=outside, env=env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_problem(result, (self.task / "status.json").resolve(), "missing")
+        self.write_status()
+        result = run("python3", "-B", str(self.repo / "scripts/task-status.py"), "check", cwd=outside, env=env)
+        self.assert_ok(result)
 
 
 if __name__ == "__main__":
