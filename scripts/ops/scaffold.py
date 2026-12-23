@@ -4,12 +4,11 @@ import argparse
 import datetime
 import os
 from pathlib import Path
-import re
 import shutil
 import sys
 
 from scripts.ops import status
-from scripts.ops.common import REPO_ROOT_DEFAULT, identifier, iso_date
+from scripts.ops.common import REPO_ROOT_DEFAULT, identifier, iso_date, validate_task_id
 
 MAKEFILE = """include ../../../../Makefile
 include $(REPO_ROOT)/Multisig.mk
@@ -88,7 +87,7 @@ Check the execution state against the signed validation. Commit all final artifa
 
 ## Archive
 
-Keep the task active until every intended network is executed or canceled and all final artifacts are committed. Do not archive between network rollouts. From the repository root, run `make check-task-status`, then `make archive-task` and select this task. Historical archives must not be edited or executed.
+Keep the task active until every intended network is executed or canceled and all final artifacts are committed. Do not archive between network rollouts. From the repository root, run `make check-task-status`, then `make archive-task TASK_ID=<task-id>`. Historical archives must not be edited or executed.
 """
 
 
@@ -105,12 +104,7 @@ def scaffold(repo, slug, task_id, operation, network, date):
         if os.path.lexists(task):
             raise ValueError(f"task already exists: {task}")
     elif task_id:
-        match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})-(.+)", task_id)
-        if match:
-            iso_date(match.group(1))
-            identifier(match.group(2), "TASK_ID")
-        else:
-            identifier(task_id, "TASK_ID")
+        validate_task_id(task_id, "TASK_ID")
         task = repo / "active/evm/tasks" / task_id
         if not task.is_dir() or task.is_symlink():
             raise ValueError(f"TASK_ID must name an existing active task: {task_id}")

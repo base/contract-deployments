@@ -1,35 +1,13 @@
-"""Standby EVM operation config validators and archival."""
+"""Standby EVM operation config validators."""
 
 import argparse
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 
-from scripts.ops import status
-from scripts.ops.common import identifier, iso_date
-
-INVOCATION_DIRS = {"config", "records", "signatures"}
-INVOCATION_FILES = {"status.json"}
-
-
-def git(repo, *args):
-    return subprocess.check_output(["git", "-C", str(repo), *args])
-
-
-def files(directory):
-    result = {}
-    for path in directory.rglob("*"):
-        if path.is_symlink():
-            raise ValueError(f"symlink not allowed: {path}")
-        if path.is_file():
-            result[path.relative_to(directory).as_posix()] = path.read_bytes()
-    return result
-
+from scripts.ops.common import identifier
 
 def inputs(path):
     result = {}
@@ -174,85 +152,6 @@ def check_release_directory_disable(repo, task, network, contracts_commit=None):
     print(f"Prepared {task.name}/config/{network}; canonical files are unchanged")
 
 
-def archive(repo, task, network, date):
-    identifier(task.name, "task identifier")
-    identifier(network, "network identifier")
-    iso_date(date, label="task date")
-    if task != repo / "standby/evm/tasks" / task.name:
-        raise ValueError("task must be a canonical standby task")
-    all_files = files(task)
-    invocation_paths = INVOCATION_DIRS | INVOCATION_FILES
-    canonical = {name: data for name, data in all_files.items() if name.split("/")[0] not in invocation_paths}
-    relative_task = task.relative_to(repo).as_posix()
-    try:
-        names = git(repo, "ls-tree", "-r", "--name-only", "refs/remotes/origin/main", "--", relative_task).decode().splitlines()
-        main = {
-            name[len(relative_task) + 1:]: git(repo, "show", f"refs/remotes/origin/main:{name}")
-            for name in names
-            if name[len(relative_task) + 1:].split("/")[0] not in invocation_paths
-        }
-    except subprocess.CalledProcessError:
-        raise ValueError("cannot read origin/main; fetch main before archiving") from None
-    if not main or canonical != main:
-        raise ValueError("canonical standby files differ from main")
-    configs = task / "config"
-    if not (configs / network).is_dir():
-        raise ValueError("selected network invocation does not exist")
-    networks = []
-    for config in configs.iterdir():
-        identifier(config.name, "network identifier")
-        if not config.is_dir():
-            raise ValueError(f"unexpected config artifact: {config}")
-        networks.append(config.name)
-    data, errors = status.check_task(task, "standby")
-    if errors:
-        raise ValueError("invocation status is not finalized:\n" + "\n".join(errors))
-    for selected, entry in data["networks"].items():
-        if entry["step"] not in ("executed", "canceled"):
-            raise ValueError(f"network {selected} is not finalized; set status.json step to executed or canceled")
-    signatures = task / "signatures"
-    if signatures.exists() and any(path.name not in networks for path in signatures.iterdir()):
-        raise ValueError("signatures must belong to a configured network")
-    destination = repo / "archive/evm" / f"{date}-{task.name}"
-    if os.path.lexists(destination):
-        raise ValueError(f"archive destination already exists: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".standby-archive-", dir=destination.parent) as staging:
-        snapshot = Path(staging) / "task"
-        shutil.copytree(task, snapshot)
-        shutil.copy2(repo / "active/evm/foundry.toml", snapshot / "foundry.toml")
-        for selected in networks:
-            network_snapshot = snapshot / "config" / selected / "network.env"
-            if network_snapshot.exists():
-                raise ValueError("network.env is reserved for the archive snapshot")
-            shutil.copy2(repo / "config" / f"{selected}.env", network_snapshot)
-        if files(task) != all_files:
-            raise ValueError("invocation changed during archive; no source files removed")
-        # mkdir refuses even an empty existing destination, unlike rename on POSIX.
-        destination.mkdir()
-        try:
-            shutil.copytree(snapshot, destination, dirs_exist_ok=True)
-            archived = files(destination)
-            if any(archived.get(name) != data for name, data in all_files.items()):
-                raise ValueError("archive artifact verification failed")
-        except Exception:
-            shutil.rmtree(destination)
-            raise
-    if files(task) != all_files:
-        raise ValueError("invocation changed during archive; archive retained and no source files removed")
-    for name in INVOCATION_DIRS:
-        source = task / name
-        if source.exists():
-            shutil.rmtree(source)
-    for name in INVOCATION_FILES:
-        source = task / name
-        if source.exists():
-            source.unlink()
-    if files(task) != canonical:
-        raise ValueError("canonical verification failed after archive")
-    print(f"Archived all finalized networks to {destination.relative_to(repo)}; standby canonical files unchanged")
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -261,7 +160,6 @@ def main(argv=None):
         "check-verifier",
         "check-release-directory-register",
         "check-release-directory-disable",
-        "archive",
     ):
         target = sub.add_parser(command)
         target.add_argument("--repo", type=Path, required=True)
@@ -269,8 +167,6 @@ def main(argv=None):
         target.add_argument("--network", required=True)
         if command in ("check-release-directory-register", "check-release-directory-disable"):
             target.add_argument("--contracts-commit")
-        if command == "archive":
-            target.add_argument("--date", required=True)
     sub.add_parser("skip-origin").add_argument("validation", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -286,12 +182,10 @@ def main(argv=None):
             check_release_directory_register(
                 args.repo.resolve(), args.task.resolve(), args.network, args.contracts_commit
             )
-        elif args.command == "check-release-directory-disable":
+        else:
             check_release_directory_disable(
                 args.repo.resolve(), args.task.resolve(), args.network, args.contracts_commit
             )
-        else:
-            archive(args.repo.resolve(), args.task.resolve(), args.network, args.date)
     except (ValueError, OSError) as error:
         print(f"standby-task: {error}", file=sys.stderr)
         return 1

@@ -7,6 +7,7 @@ import re
 REPO_ROOT_DEFAULT = Path(__file__).resolve().parents[2]
 
 IDENTIFIER = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
+TASK_ID_DATE_PREFIX = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})-(.+)")
 FINAL_STATUS = re.compile(
     r"(EXECUTED|CANCELED)(?:\s+https?://\S+)?|\[(EXECUTED|CANCELED)\]\(https?://[^\s)]+\)"
 )
@@ -25,6 +26,16 @@ def iso_date(value, label="TASK_DATE"):
     except ValueError:
         pass
     raise ValueError(f"invalid {label}: {value}")
+
+
+def validate_task_id(task_id, label="TASK_ID"):
+    match = TASK_ID_DATE_PREFIX.fullmatch(task_id)
+    if match:
+        iso_date(match.group(1), label=label)
+        identifier(match.group(2), label)
+    else:
+        identifier(task_id, label)
+    return task_id
 
 
 def readme_status_lines(readme, max_lines=20):
