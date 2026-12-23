@@ -16,7 +16,11 @@ ifeq ($(origin STANDBY_TASK_DIR),file)
 archive-task:
 	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" standby --repo "$(REPO_ROOT)" --task "$(STANDBY_TASK_DIR)" --network "$(TASK_NETWORK)" --date "$(TASK_DATE)"
 else ifeq ($(realpath $(CURDIR)),$(realpath $(REPO_ROOT)))
-ifneq ($(filter archive-task,$(MAKECMDGOALS)),)
+.DEFAULT_GOAL := help
+.PHONY: help
+help:
+	@echo "Root targets: new-task, check-task-status, check-active-tasks, archive-task TASK_ID=<task-id>"
+ifneq ($(filter archive-task,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),$(.DEFAULT_GOAL))),)
 ifneq ($(origin TASK_ID),command line)
 $(error TASK_ID is required on the command line, e.g. make archive-task TASK_ID=<task-id>)
 endif

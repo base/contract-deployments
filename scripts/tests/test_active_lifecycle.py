@@ -114,6 +114,24 @@ class ActiveArchiveTask(unittest.TestCase):
         self.assertIn("not finalized", result.stderr)
         self.assertEqual(self.snapshot_repo(), before)
 
+    def test_bare_make_at_repo_root_does_not_archive_or_bypass_task_id_guard(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        self.git("add", ".")
+        self.git_commit("finalize both")
+        before = self.snapshot_repo()
+        env_with_id = dict(self.env, TASK_ID=TASK)
+        result = run("make", cwd=self.repo, env=env_with_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Root targets:", result.stdout)
+        self.assertEqual(self.snapshot_repo(), before)
+        self.assertTrue(self.task.is_dir())
+        result = run("make", ".DEFAULT_GOAL=archive-task", cwd=self.repo, env=env_with_id)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TASK_ID is required on the command line", result.stdout + result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
+        self.assertTrue(self.task.is_dir())
+
     def test_refuses_running_from_active_task_subdirectory(self):
         self.finalize_network("local", "EXECUTED")
         self.finalize_network("other", "CANCELED")
@@ -316,7 +334,7 @@ class ActiveArchiveTask(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ignored local files", result.stderr)
                 self.assertIn(rel, result.stderr)
-                self.assertIn("git clean -fdX", result.stderr)
+                self.assertIn("git clean -ffdX", result.stderr)
                 self.assertEqual(self.snapshot_repo(), before)
                 ignored.unlink()
                 if (self.task / "records").exists():
@@ -330,6 +348,43 @@ class ActiveArchiveTask(unittest.TestCase):
         self.assertIn("ignored local files", result.stderr)
         self.assertIn("signer-tool/node_modules/.bin/tool", result.stderr)
         shutil.rmtree(self.task / "signer-tool")
+        # Real nested git repo in ignored signer-tool/ (as created by make checkout-signer-tool)
+        # must be refused and cleaned by the suggested git clean -ffdX command.
+        nested = self.task / "signer-tool"
+        nested.mkdir()
+        self.assertEqual(run("git", "init", "-qb", "main", cwd=nested).returncode, 0)
+        (nested / "package.json").write_text("{}\n")
+        self.assertEqual(run("git", "add", ".", cwd=nested).returncode, 0)
+        self.assertEqual(
+            run(
+                "git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "nested", cwd=nested,
+            ).returncode,
+            0,
+        )
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ignored local files", result.stderr)
+        self.assertIn("signer-tool/", result.stderr)
+        self.assertIn("git clean -ffdX", result.stderr)
+        self.git("clean", "-ffdX", "--", f"active/evm/tasks/{TASK}")
+        self.assertFalse(nested.exists())
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.repo / "archive/evm" / TASK).is_dir())
+
+    def test_refuses_non_directory_signatures_artifact(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        (self.task / "signatures").write_text("not a dir\n")
+        self.git("add", ".")
+        self.git_commit("add bad signatures file")
+        before = self.snapshot_repo()
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected signatures artifact", result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
 
     def test_refuses_untracked_task_and_non_git_repo(self):
         untracked_task_id = "2026-10-21-untracked"

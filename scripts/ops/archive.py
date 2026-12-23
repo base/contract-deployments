@@ -45,15 +45,19 @@ def _validate_config_networks(task):
     if not networks:
         raise ValueError(f"no configured networks found under {configs}")
     signatures = task / "signatures"
-    if signatures.exists() and any(path.name not in networks for path in signatures.iterdir()):
-        raise ValueError("signatures must belong to a configured network")
+    if os.path.lexists(signatures):
+        if signatures.is_symlink() or not signatures.is_dir():
+            raise ValueError(f"unexpected signatures artifact: {signatures}")
+        if any(path.name not in networks for path in signatures.iterdir()):
+            raise ValueError("signatures must belong to a configured network")
     return networks
 
 
 def _validate_finalized_status(task, kind):
     data, errors = status.check_task(task, kind)
     if errors:
-        raise ValueError("invocation status is not finalized:\n" + "\n".join(errors))
+        label = "invocation" if kind == "standby" else "task"
+        raise ValueError(f"{label} status is not finalized:\n" + "\n".join(errors))
     for selected, entry in data["networks"].items():
         if entry["step"] not in ("executed", "canceled"):
             raise ValueError(
@@ -96,6 +100,44 @@ def _write_archive_metadata(target, metadata, written=None):
     return written
 
 
+def _check_ephemeral_dirs(task):
+    if any(os.path.lexists(task / name) for name in EPHEMERAL_DIRS):
+        raise ValueError(
+            "clean local build/dependency directories (lib, out, cache, broadcast) before archiving"
+        )
+
+
+def _check_no_ignored_files(repo, rel_source):
+    prefix = f"{rel_source}/"
+    ignored_out = _git(
+        repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", rel_source
+    )
+    ignored = sorted(
+        entry[len(prefix) :]
+        for entry in ignored_out.decode("utf-8").split("\0")
+        if entry.startswith(prefix)
+    )
+    if ignored:
+        raise ValueError(
+            f"ignored local files in {rel_source}; remove them before archiving "
+            f"(e.g. git clean -ffdX -- {rel_source}): " + ", ".join(ignored)
+        )
+
+
+def _check_clean_snapshot_sources(repo, metadata_sources):
+    if not metadata_sources:
+        return
+    source_status = _git(
+        repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *metadata_sources
+    )
+    dirty_sources = _parse_porcelain_z(source_status)
+    if dirty_sources:
+        raise ValueError(
+            "uncommitted changes in archive snapshot sources; commit or revert them before archiving: "
+            + ", ".join(dirty_sources)
+        )
+
+
 def archive_standby(repo, task, network, date):
     repo = repo.resolve()
     task = task.resolve()
@@ -104,11 +146,8 @@ def archive_standby(repo, task, network, date):
     iso_date(date, label="task date")
     if task != repo / "standby/evm/tasks" / task.name:
         raise ValueError("task must be a canonical standby task")
-    all_files = _snapshot_files(task)
+    _check_ephemeral_dirs(task)
     invocation_paths = INVOCATION_DIRS | INVOCATION_FILES
-    canonical = {
-        name: data for name, data in all_files.items() if name.split("/")[0] not in invocation_paths
-    }
     relative_task = task.relative_to(repo).as_posix()
     try:
         names = (
@@ -123,6 +162,11 @@ def archive_standby(repo, task, network, date):
         }
     except subprocess.CalledProcessError:
         raise ValueError("cannot read origin/main; fetch main before archiving") from None
+    _check_no_ignored_files(repo, relative_task)
+    all_files = _snapshot_files(task)
+    canonical = {
+        name: data for name, data in all_files.items() if name.split("/")[0] not in invocation_paths
+    }
     if not main or canonical != main:
         raise ValueError("canonical standby files differ from main")
     configs = task / "config"
@@ -130,7 +174,8 @@ def archive_standby(repo, task, network, date):
         raise ValueError("selected network invocation does not exist")
     networks = _validate_config_networks(task)
     _validate_finalized_status(task, "standby")
-    metadata, _ = _read_archive_metadata(repo, task, networks)
+    metadata, metadata_sources = _read_archive_metadata(repo, task, networks)
+    _check_clean_snapshot_sources(repo, metadata_sources)
     destination = repo / "archive/evm" / f"{date}-{task.name}"
     if os.path.lexists(destination):
         raise ValueError(f"archive destination already exists: {destination}")
@@ -214,35 +259,14 @@ def _validate_active_git_state(repo, rel_source, rel_dest, metadata_sources):
             f"uncommitted changes in {rel_source}; commit or remove them before archiving: "
             + ", ".join(dirty)
         )
-    ignored_out = _git(
-        repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", rel_source
-    )
-    ignored = sorted(
-        entry[len(prefix) :]
-        for entry in ignored_out.decode("utf-8").split("\0")
-        if entry.startswith(prefix)
-    )
-    if ignored:
-        raise ValueError(
-            f"ignored local files in {rel_source}; remove them before archiving "
-            f"(e.g. git clean -fdX -- {rel_source}): " + ", ".join(ignored)
-        )
+    _check_no_ignored_files(repo, rel_source)
     dest_tracked = _git(repo, "ls-files", "-z", "--", rel_dest)
     dest_status = _git(
         repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel_dest
     )
     if dest_tracked or dest_status:
         raise ValueError(f"destination has existing or uncommitted git state: {rel_dest}")
-    if metadata_sources:
-        source_status = _git(
-            repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *metadata_sources
-        )
-        dirty_sources = _parse_porcelain_z(source_status)
-        if dirty_sources:
-            raise ValueError(
-                "uncommitted changes in archive snapshot sources; commit or revert them before archiving: "
-                + ", ".join(dirty_sources)
-            )
+    _check_clean_snapshot_sources(repo, metadata_sources)
     return tracked_files
 
 
@@ -294,10 +318,7 @@ def archive_active(repo, task_id):
     destination = repo / "archive/evm" / task_id
     if os.path.lexists(destination):
         raise ValueError(f"destination already exists: archive/evm/{task_id}")
-    if any(os.path.lexists(task / name) for name in EPHEMERAL_DIRS):
-        raise ValueError(
-            "clean local build/dependency directories (lib, out, cache, broadcast) before archiving"
-        )
+    _check_ephemeral_dirs(task)
     networks = _validate_config_networks(task)
     _validate_finalized_status(task, "active")
     metadata, metadata_sources = _read_archive_metadata(repo, task, networks)

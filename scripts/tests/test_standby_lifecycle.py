@@ -28,8 +28,11 @@ class StandbyFixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
         copy_ops_fixture(self.repo)
+        shutil.copy2(ROOT / ".gitignore", self.repo / ".gitignore")
         self.task = self.repo / "standby/evm/tasks" / OPERATION
         copy_canonical_task(ROOT / "standby/evm/tasks" / OPERATION, self.task)
+        (self.repo / "config").mkdir()
+        (self.repo / "config/local.env").write_text("L1_RPC_URL=http://127.0.0.1:1\nLEDGER_ACCOUNT=0\nPROTOCOL_VERSIONS_PROXY=0x0000000000000000000000000000000000001234\n")
         self.env = dict(os.environ)
         for args in (("init", "-qb", "main"), ("add", "."),
                      ("-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"),
@@ -38,8 +41,6 @@ class StandbyFixture(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         self.config = self.task / "config/local"
         self.config.mkdir(parents=True)
-        (self.repo / "config").mkdir()
-        (self.repo / "config/local.env").write_text("L1_RPC_URL=http://127.0.0.1:1\nLEDGER_ACCOUNT=0\nPROTOCOL_VERSIONS_PROXY=0x0000000000000000000000000000000000001234\n")
         (self.config / ".env").write_text("BASE_CONTRACTS_COMMIT=385f21a41f277d287db92fffe88dca41299162ea\nUPGRADE_ID=0\nEXPECTED_CURRENT_TIMESTAMP=10000\nNEW_TIMESTAMP=20000\n")
         (self.config / "README.md").write_text("# Fixture delay\n\nStatus: READY TO SIGN\n")
 
@@ -74,7 +75,18 @@ class StandbyFixture(unittest.TestCase):
         (config / "validations/base-signer.json").write_text('{"cmd":"exit 91","final":true}\n')
         (config / "addresses.json").write_text('{"fixture":"address"}\n')
         if network != "local":
-            shutil.copy2(self.repo / "config/local.env", self.repo / "config" / f"{network}.env")
+            network_env = self.repo / "config" / f"{network}.env"
+            if not network_env.exists():
+                shutil.copy2(self.repo / "config/local.env", network_env)
+                self.assertEqual(run("git", "add", f"config/{network}.env", cwd=self.repo).returncode, 0)
+                self.assertEqual(
+                    run(
+                        "git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                        "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", f"add config/{network}.env", cwd=self.repo,
+                    ).returncode,
+                    0,
+                )
         signatures = self.task / "signatures" / network
         signatures.mkdir(parents=True, exist_ok=True)
         (signatures / "bundle.json").write_text("signature artifact\n")
@@ -324,6 +336,59 @@ class StandbyLifecycle(StandbyFixture):
         link.unlink()
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(list(destination.iterdir()), [])
+
+    def test_archive_refuses_dirty_snapshot_sources_and_ignored_files(self):
+        self.finalize()
+        local_env = self.repo / "config/local.env"
+        saved_env = local_env.read_bytes()
+        local_env.write_bytes(saved_env + b"L1_RPC_URL=https://private.invalid/secret\n")
+        before = self.snapshot()
+        result = self.make("archive-task", "local", "TASK_DATE=2026-10-13")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("uncommitted changes in archive snapshot sources", result.stderr)
+        self.assertIn("config/local.env", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.repo / "archive").exists())
+        local_env.write_bytes(saved_env)
+
+        shared_foundry = self.repo / "active/evm/foundry.toml"
+        saved_foundry = shared_foundry.read_bytes()
+        shared_foundry.write_bytes(saved_foundry + b"# local tweak\n")
+        result = self.make("archive-task", "local", "TASK_DATE=2026-10-13")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("uncommitted changes in archive snapshot sources", result.stderr)
+        self.assertIn("active/evm/foundry.toml", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        shared_foundry.write_bytes(saved_foundry)
+
+        ignored = self.task / "records/DelayUpgradeActivation.s.sol/31337/run-latest.json"
+        ignored.write_text("local\n")
+        before = self.snapshot()
+        result = self.make("archive-task", "local", "TASK_DATE=2026-10-13")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ignored local files", result.stderr)
+        self.assertIn("run-latest.json", result.stderr)
+        self.assertIn("git clean -ffdX", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.repo / "archive").exists())
+        ignored.unlink()
+
+        nested = self.task / "signer-tool"
+        nested.mkdir()
+        self.assertEqual(run("git", "init", "-qb", "main", cwd=nested).returncode, 0)
+        (nested / "package.json").write_text("{}\n")
+        result = self.make("archive-task", "local", "TASK_DATE=2026-10-13")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ignored local files", result.stderr)
+        self.assertIn("signer-tool/", result.stderr)
+        self.assertEqual(
+            run("git", "clean", "-ffdX", "--", f"standby/evm/tasks/{OPERATION}", cwd=self.repo).returncode,
+            0,
+        )
+        self.assertFalse(nested.exists())
+        result = self.make("archive-task", "local", "TASK_DATE=2026-10-13")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.repo / f"archive/evm/2026-10-13-{OPERATION}").is_dir())
 
     def test_operational_checkout_artifacts_are_not_inherited_or_touched(self):
         self.finalize()
