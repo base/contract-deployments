@@ -64,21 +64,24 @@ def _validate_finalized_status(task, kind):
 
 def _read_archive_metadata(repo, task, networks):
     metadata = {}
+    sources = []
     local_foundry = task / "foundry.toml"
     if os.path.lexists(local_foundry):
-        if not local_foundry.is_file():
+        if local_foundry.is_symlink() or not local_foundry.is_file():
             raise ValueError("foundry.toml must be a regular file")
     else:
         shared_foundry = repo / "active/evm/foundry.toml"
-        if not shared_foundry.is_file():
+        if shared_foundry.is_symlink() or not shared_foundry.is_file():
             raise ValueError("missing shared Foundry configuration: active/evm/foundry.toml")
         metadata["foundry.toml"] = shared_foundry.read_bytes()
+        sources.append("active/evm/foundry.toml")
     for selected in networks:
         env_path = repo / "config" / f"{selected}.env"
-        if not env_path.is_file():
+        if env_path.is_symlink() or not env_path.is_file():
             raise ValueError(f"missing global network configuration: config/{selected}.env")
         metadata[f"config/{selected}/network.env"] = env_path.read_bytes()
-    return metadata
+        sources.append(f"config/{selected}.env")
+    return metadata, sources
 
 
 def _write_archive_metadata(target, metadata, written=None):
@@ -127,7 +130,7 @@ def archive_standby(repo, task, network, date):
         raise ValueError("selected network invocation does not exist")
     networks = _validate_config_networks(task)
     _validate_finalized_status(task, "standby")
-    metadata = _read_archive_metadata(repo, task, networks)
+    metadata, _ = _read_archive_metadata(repo, task, networks)
     destination = repo / "archive/evm" / f"{date}-{task.name}"
     if os.path.lexists(destination):
         raise ValueError(f"archive destination already exists: {destination}")
@@ -164,8 +167,7 @@ def archive_standby(repo, task, network, date):
     return destination
 
 
-def _parse_porcelain_z(output, rel_source):
-    prefix = f"{rel_source}/"
+def _parse_porcelain_z(output, prefix=""):
     entries = output.decode("utf-8").split("\0")
     paths = []
     index = 0
@@ -178,14 +180,14 @@ def _parse_porcelain_z(output, rel_source):
         path = entry[3:]
         if code[0] in ("R", "C") or code[1] in ("R", "C"):
             index += 1
-        if path.startswith(prefix):
+        if prefix and path.startswith(prefix):
             paths.append(path[len(prefix) :])
         else:
             paths.append(path)
     return sorted(set(paths))
 
 
-def _validate_active_git_state(repo, rel_source, all_files):
+def _validate_active_git_state(repo, rel_source, rel_dest, metadata_sources):
     try:
         toplevel = _git(repo, "rev-parse", "--show-toplevel").decode("utf-8").strip()
     except (OSError, subprocess.CalledProcessError):
@@ -206,7 +208,7 @@ def _validate_active_git_state(repo, rel_source, all_files):
     status_out = _git(
         repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel_source
     )
-    dirty = _parse_porcelain_z(status_out, rel_source)
+    dirty = _parse_porcelain_z(status_out, prefix)
     if dirty:
         raise ValueError(
             f"uncommitted changes in {rel_source}; commit or remove them before archiving: "
@@ -225,8 +227,23 @@ def _validate_active_git_state(repo, rel_source, all_files):
             f"ignored local files in {rel_source}; remove them before archiving "
             f"(e.g. git clean -fdX -- {rel_source}): " + ", ".join(ignored)
         )
-    if set(all_files) != tracked_files:
-        raise ValueError(f"task files changed during git validation in {rel_source}")
+    dest_tracked = _git(repo, "ls-files", "-z", "--", rel_dest)
+    dest_status = _git(
+        repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel_dest
+    )
+    if dest_tracked or dest_status:
+        raise ValueError(f"destination has existing or uncommitted git state: {rel_dest}")
+    if metadata_sources:
+        source_status = _git(
+            repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *metadata_sources
+        )
+        dirty_sources = _parse_porcelain_z(source_status)
+        if dirty_sources:
+            raise ValueError(
+                "uncommitted changes in archive snapshot sources; commit or revert them before archiving: "
+                + ", ".join(dirty_sources)
+            )
+    return tracked_files
 
 
 def _rollback_active_move(repo, rel_source, rel_dest, task, destination, written):
@@ -253,7 +270,7 @@ def _rollback_active_move(repo, rel_source, rel_dest, task, destination, written
                 path.unlink()
             except OSError as exc:
                 errors.append(f"unlink {path}: {exc}")
-    if destination.exists() and not task.exists():
+    if not errors and destination.exists() and not task.exists():
         result = subprocess.run(
             ["git", "-C", str(repo), "mv", "--", rel_dest, rel_source],
             text=True,
@@ -281,13 +298,15 @@ def archive_active(repo, task_id):
         raise ValueError(
             "clean local build/dependency directories (lib, out, cache, broadcast) before archiving"
         )
-    all_files = _snapshot_files(task)
     networks = _validate_config_networks(task)
     _validate_finalized_status(task, "active")
+    metadata, metadata_sources = _read_archive_metadata(repo, task, networks)
     rel_source = task.relative_to(repo).as_posix()
     rel_dest = destination.relative_to(repo).as_posix()
-    _validate_active_git_state(repo, rel_source, all_files)
-    metadata = _read_archive_metadata(repo, task, networks)
+    tracked_files = _validate_active_git_state(repo, rel_source, rel_dest, metadata_sources)
+    all_files = _snapshot_files(task)
+    if set(all_files) != tracked_files:
+        raise ValueError(f"task files changed during git validation in {rel_source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     _git(repo, "mv", "--", rel_source, rel_dest)
     written = []
@@ -316,7 +335,7 @@ def main(argv=None):
 
     active = sub.add_parser("active")
     active.add_argument("--repo", type=Path, default=REPO_ROOT_DEFAULT)
-    active.add_argument("--task-id", default="")
+    active.add_argument("--task-id", default=os.environ.get("TASK_ID", ""))
 
     standby = sub.add_parser("standby")
     standby.add_argument("--repo", type=Path, required=True)

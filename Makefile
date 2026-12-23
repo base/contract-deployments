@@ -11,7 +11,7 @@ REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 #
 #   make archive-task TASK_ID=<task-id>
 #
-ifneq ($(STANDBY_TASK_DIR),)
+ifeq ($(origin STANDBY_TASK_DIR),file)
 .PHONY: archive-task
 archive-task:
 	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" standby --repo "$(REPO_ROOT)" --task "$(STANDBY_TASK_DIR)" --network "$(TASK_NETWORK)" --date "$(TASK_DATE)"
@@ -22,8 +22,9 @@ $(error TASK_ID is required on the command line, e.g. make archive-task TASK_ID=
 endif
 endif
 .PHONY: archive-task
+archive-task: export TASK_ID := $(TASK_ID)
 archive-task:
-	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" active --repo "$(REPO_ROOT)" --task-id "$(TASK_ID)"
+	@python3 -B "$(REPO_ROOT)/scripts/archive-task.py" active --repo "$(REPO_ROOT)"
 else
 .PHONY: archive-task
 archive-task:

@@ -88,6 +88,9 @@ class ActiveArchiveTask(unittest.TestCase):
             ([], "TASK_ID is required on the command line"),
             (["TASK_ID="], "TASK_ID is required"),
             (["TASK_ID=../escape"], "invalid TASK_ID"),
+            (["TASK_ID=-foo"], "invalid TASK_ID"),
+            (["TASK_ID=`touch shell-injected`"], "invalid TASK_ID"),
+            (["TASK_ID=$$(touch shell-injected)"], "invalid TASK_ID"),
             (["TASK_ID=Bad"], "invalid TASK_ID"),
             (["TASK_ID=2026-02-30-bad"], "invalid TASK_ID"),
             (["TASK_ID=2026-10-20-missing"], "no such active task"),
@@ -103,6 +106,12 @@ class ActiveArchiveTask(unittest.TestCase):
         result = self.archive_root(env=dict(self.env, TASK_ID=TASK))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("TASK_ID is required on the command line", result.stdout + result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
+        self.assertFalse((self.repo / "shell-injected").exists())
+        before = self.snapshot_repo()
+        result = self.archive_root(f"TASK_ID={TASK}", env=dict(self.env, STANDBY_TASK_DIR="/tmp/hijack"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not finalized", result.stderr)
         self.assertEqual(self.snapshot_repo(), before)
 
     def test_refuses_running_from_active_task_subdirectory(self):
@@ -151,6 +160,24 @@ class ActiveArchiveTask(unittest.TestCase):
         self.assertIn("active/evm/records", result.stderr)
         self.assertTrue(self.task.is_dir())
         shutil.rmtree(shared_records)
+
+    def test_refuses_uncommitted_destination_git_state(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        historical = self.repo / "archive/evm" / TASK / "README.md"
+        historical.parent.mkdir(parents=True)
+        historical.write_text("# historical archive\n")
+        self.git("add", ".")
+        self.git_commit("finalize and add historical archive")
+        # Staged deletion removes archive/evm/<TASK> from disk while keeping git index state.
+        self.git("rm", "-rf", f"archive/evm/{TASK}")
+        self.assertFalse((self.repo / "archive/evm" / TASK).exists())
+        before = self.snapshot_repo()
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("destination has existing or uncommitted git state", result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
+        self.assertTrue(self.task.is_dir())
 
     def test_refuses_ephemeral_build_directories(self):
         self.finalize_network("local", "EXECUTED")
@@ -227,6 +254,48 @@ class ActiveArchiveTask(unittest.TestCase):
         self.assertTrue(self.task.is_dir())
         facilitator.write_bytes(saved_facilitator)
 
+    def test_refuses_dirty_snapshot_sources(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        self.git("add", ".")
+        self.git_commit("finalize both")
+
+        local_env = self.repo / "config/local.env"
+        saved_env = local_env.read_bytes()
+        local_env.write_bytes(saved_env + b"L1_RPC_URL=https://private.invalid/secret-key\n")
+        before = self.snapshot_repo()
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("uncommitted changes in archive snapshot sources", result.stderr)
+        self.assertIn("config/local.env", result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
+        self.git("add", "config/local.env")
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("config/local.env", result.stderr)
+        self.git("checkout", "HEAD", "--", "config/local.env")
+
+        shared_foundry = self.repo / "active/evm/foundry.toml"
+        saved_foundry = shared_foundry.read_bytes()
+        shared_foundry.write_bytes(saved_foundry + b"# local tweak\n")
+        before = self.snapshot_repo()
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("uncommitted changes in archive snapshot sources", result.stderr)
+        self.assertIn("active/evm/foundry.toml", result.stderr)
+        self.assertEqual(self.snapshot_repo(), before)
+
+        # When a task owns its own foundry.toml, dirty active/evm/foundry.toml is not a snapshot source.
+        (self.task / "foundry.toml").write_text('[profile.default]\nsolc_version = "0.8.20"\n')
+        self.git("add", f"active/evm/tasks/{TASK}/foundry.toml")
+        self.git_commit("add task-local foundry.toml")
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            (self.repo / "archive/evm" / TASK / "foundry.toml").read_text(),
+            '[profile.default]\nsolc_version = "0.8.20"\n',
+        )
+
     def test_refuses_gitignored_local_artifacts_with_clean_hint(self):
         self.finalize_network("local", "EXECUTED")
         self.finalize_network("other", "CANCELED")
@@ -252,6 +321,15 @@ class ActiveArchiveTask(unittest.TestCase):
                 ignored.unlink()
                 if (self.task / "records").exists():
                     shutil.rmtree(self.task / "records")
+        # Ignored directory containing a symlink must report ignored local files before symlink inspection.
+        ignored_link = self.task / "signer-tool/node_modules/.bin/tool"
+        ignored_link.parent.mkdir(parents=True)
+        ignored_link.symlink_to(self.task / "Makefile")
+        result = self.archive_root(f"TASK_ID={TASK}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ignored local files", result.stderr)
+        self.assertIn("signer-tool/node_modules/.bin/tool", result.stderr)
+        shutil.rmtree(self.task / "signer-tool")
 
     def test_refuses_untracked_task_and_non_git_repo(self):
         untracked_task_id = "2026-10-21-untracked"
@@ -410,6 +488,40 @@ class ActiveArchiveTask(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "rollback failed.*index locked"):
                 archive.archive_active(self.repo, TASK)
+
+    def test_rollback_skips_reverse_move_when_metadata_cleanup_fails(self):
+        self.finalize_network("local", "EXECUTED")
+        self.finalize_network("other", "CANCELED")
+        self.git("add", ".")
+        self.git_commit("finalize task")
+
+        real_write_bytes = Path.write_bytes
+        writes = 0
+
+        def fail_second_write(path, data):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise OSError("simulated disk full")
+            return real_write_bytes(path, data)
+
+        real_unlink = Path.unlink
+
+        def fail_unlink(path, *args, **kwargs):
+            if path.name == "foundry.toml":
+                raise PermissionError("cannot unlink foundry.toml")
+            return real_unlink(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "write_bytes", autospec=True, side_effect=fail_second_write),
+            patch.object(Path, "unlink", autospec=True, side_effect=fail_unlink),
+        ):
+            with self.assertRaisesRegex(ValueError, "rollback failed.*cannot unlink foundry.toml"):
+                archive.archive_active(self.repo, TASK)
+
+        # Must not move unremoved metadata back into active/evm/tasks/.
+        self.assertFalse(self.task.exists())
+        self.assertTrue((self.repo / "archive/evm" / TASK / "foundry.toml").exists())
 
 
 if __name__ == "__main__":
