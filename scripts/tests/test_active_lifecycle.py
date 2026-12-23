@@ -18,7 +18,7 @@ def run(*args, cwd, env=None):
     return subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True)
 
 
-class ActiveArchiveTask(unittest.TestCase):
+class ActiveLifecycleFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -83,6 +83,8 @@ class ActiveArchiveTask(unittest.TestCase):
         )
         status_path.write_text(json.dumps(data, indent=2) + "\n")
 
+
+class ActiveArchiveTask(ActiveLifecycleFixture):
     def test_refuses_missing_or_invalid_task_id_non_interactively(self):
         cases = [
             ([], "TASK_ID is required on the command line"),
@@ -443,6 +445,9 @@ class ActiveArchiveTask(unittest.TestCase):
         for net in ("local", "other"):
             self.assertIn(f"A  archive/evm/{TASK}/config/{net}/network.env", status_lines)
         self.assertFalse(any(line.startswith("?? ") for line in status_lines), status_lines)
+        blocked = run("make", "TASK_NETWORK=local", "help", cwd=archived, env=self.env)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("network.env is reserved for the archive snapshot", blocked.stderr)
 
     def test_archive_preserves_task_local_foundry_toml(self):
         custom_toml = b'[profile.default]\nsolc_version = "0.8.20"\n'
@@ -577,6 +582,113 @@ class ActiveArchiveTask(unittest.TestCase):
         # Must not move unremoved metadata back into active/evm/tasks/.
         self.assertFalse(self.task.exists())
         self.assertTrue((self.repo / "archive/evm" / TASK / "foundry.toml").exists())
+
+
+class TaskMakefileGuards(ActiveLifecycleFixture):
+    def make_task(self, target=None, network="local", *extra, env=None):
+        args = ["make"]
+        if network is not None:
+            args.append(f"TASK_NETWORK={network}")
+        if target:
+            args.append(target)
+        args.extend(extra)
+        return run(*args, cwd=self.task, env=env if env is not None else self.env)
+
+    def test_scaffold_includes_shared_task_mk(self):
+        self.assertIn("scripts/Task.mk", (self.task / "Makefile").read_text())
+
+    def test_requires_command_line_task_network(self):
+        env_with_network = {**self.env, "TASK_NETWORK": "local"}
+        for target in ("help", "forge-deps"):
+            with self.subTest(target=target):
+                missing = self.make_task(target, None)
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertIn("command line", missing.stderr)
+                exported = self.make_task(target, None, env=env_with_network)
+                self.assertNotEqual(exported.returncode, 0)
+                self.assertIn("command line", exported.stderr)
+
+    def test_rejects_invalid_task_network_characters(self):
+        for bad in ("", "Bad", "../escape", "local other", "local_net"):
+            with self.subTest(bad=bad):
+                result = self.make_task("help", bad)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid TASK_NETWORK", result.stderr)
+
+    def test_rejects_reserved_network_env_snapshot(self):
+        reserved = self.task / "config/local/network.env"
+        reserved.write_bytes((self.repo / "config/local.env").read_bytes())
+        result = self.make_task("help", "local")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("network.env is reserved for the archive snapshot", result.stderr)
+
+    def test_resolves_shared_and_local_project_dir_and_variables(self):
+        probe = self.repo / "probe.mk"
+        probe.write_text(
+            ".PHONY: print-vars\n"
+            "print-vars:\n"
+            "\t@printf 'PROJECT_DIR=%s\\nTASK_DIR=%s\\nRPC_URL=%s\\nVALIDATIONS_DIR=%s\\nTASK_ORIGIN_DIR=%s\\nSIGNATURE_DIR=%s\\n' "
+            "'$(PROJECT_DIR)' '$(TASK_DIR)' '$(RPC_URL)' '$(VALIDATIONS_DIR)' '$(TASK_ORIGIN_DIR)' '$(SIGNATURE_DIR)'\n"
+        )
+        result = self.make_task("print-vars", "local", "-f", "Makefile", "-f", str(probe))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        values = dict(line.split("=", 1) for line in result.stdout.strip().splitlines())
+        self.assertEqual(Path(values["PROJECT_DIR"]).resolve(), (self.repo / "active/evm").resolve())
+        self.assertEqual(values["TASK_DIR"], f"tasks/{TASK}")
+        self.assertEqual(values["RPC_URL"], "http://127.0.0.1:1")
+        self.assertEqual(Path(values["VALIDATIONS_DIR"]).resolve(), (self.task / "config/local/validations").resolve())
+        self.assertEqual(Path(values["TASK_ORIGIN_DIR"]).resolve(), (self.task / "config/local").resolve())
+        self.assertEqual(Path(values["SIGNATURE_DIR"]).resolve(), (self.task / "signatures/local").resolve())
+
+        (self.task / "foundry.toml").write_text("[profile.default]\n")
+        local_result = self.make_task("print-vars", "local", "-f", "Makefile", "-f", str(probe))
+        self.assertEqual(local_result.returncode, 0, local_result.stdout + local_result.stderr)
+        local_values = dict(line.split("=", 1) for line in local_result.stdout.strip().splitlines())
+        self.assertEqual(Path(local_values["PROJECT_DIR"]).resolve(), self.task.resolve())
+        self.assertEqual(local_values["TASK_DIR"], ".")
+
+    def test_exported_rpc_url_does_not_override_l1_rpc_url(self):
+        probe = self.repo / "probe-rpc.mk"
+        probe.write_text(".PHONY: print-rpc\nprint-rpc:\n\t@printf '%s\\n' '$(RPC_URL)'\n")
+        env_with_rpc = {**self.env, "RPC_URL": "http://ambient.invalid:9999"}
+        result = self.make_task("print-rpc", "local", "-f", "Makefile", "-f", str(probe), env=env_with_rpc)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "http://127.0.0.1:1")
+
+    def test_default_goal_and_command_line_overrides(self):
+        bare = self.make_task(None, "local")
+        self.assertEqual(bare.returncode, 0, bare.stdout + bare.stderr)
+        self.assertIn("Implement the task scripts and targets", bare.stdout)
+
+        probe = self.repo / "probe-overrides.mk"
+        probe.write_text(
+            ".PHONY: print-overrides\n"
+            "print-overrides:\n"
+            "\t@printf 'PROJECT_DIR=%s\\nVALIDATIONS_DIR=%s\\n' '$(PROJECT_DIR)' '$(VALIDATIONS_DIR)'\n"
+        )
+        override_project = self.repo / "custom-project"
+        override_validations = self.repo / "custom-validations"
+        result = self.make_task(
+            "print-overrides",
+            "local",
+            "-f", "Makefile", "-f", str(probe),
+            f"PROJECT_DIR={override_project}",
+            f"VALIDATIONS_DIR={override_validations}",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        values = dict(line.split("=", 1) for line in result.stdout.strip().splitlines())
+        self.assertEqual(Path(values["PROJECT_DIR"]), override_project)
+        self.assertEqual(Path(values["VALIDATIONS_DIR"]), override_validations)
+
+    def test_archive_task_refused_even_with_standby_task_dir_override(self):
+        env_hijack = self.make_task(
+            "archive-task", "local", f"TASK_ID={TASK}", env={**self.env, "STANDBY_TASK_DIR": "/tmp/hijack"},
+        )
+        self.assertNotEqual(env_hijack.returncode, 0)
+        self.assertIn("run from the repository root", env_hijack.stdout + env_hijack.stderr)
+        cli_hijack = self.make_task("archive-task", "local", f"TASK_ID={TASK}", "STANDBY_TASK_DIR=/tmp/hijack")
+        self.assertNotEqual(cli_hijack.returncode, 0)
+        self.assertIn("run from the repository root", cli_hijack.stdout + cli_hijack.stderr)
 
 
 if __name__ == "__main__":
