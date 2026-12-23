@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts.tests.helpers import copy_ops_fixture
+
 ROOT = Path(__file__).resolve().parents[2]
 OPERATION = "delay-upgrade-activation"
 INVOCATION_DIRS = {"config", "records", "signatures", "status.json"}
@@ -25,11 +27,7 @@ class StandbyFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        for name in ("Makefile", "Multisig.mk", "scripts/Standby.mk", "scripts/standby-task.py", "scripts/validation-drift.py",
-                     "scripts/task-status.py", "scripts/task-status.schema.json", "active/evm/foundry.toml"):
-            target = self.repo / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, target)
+        copy_ops_fixture(self.repo)
         self.task = self.repo / "standby/evm/tasks" / OPERATION
         copy_canonical_task(ROOT / "standby/evm/tasks" / OPERATION, self.task)
         self.env = dict(os.environ)

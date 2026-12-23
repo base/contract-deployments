@@ -1,11 +1,12 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
+from scripts.ops import common
+from scripts.tests.helpers import copy_ops_fixture
 from scripts.tests.test_standby_lifecycle import copy_canonical_task
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,14 +34,7 @@ class TaskFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        for name in ("Makefile", "Multisig.mk", "scripts/Standby.mk", "scripts/standby-task.py"):
-            target = self.repo / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / name, target)
-        for name in ("task-status.py", "task-status.schema.json", "new-task.py"):
-            source = ROOT / "scripts" / name
-            if source.exists():
-                shutil.copy2(source, self.repo / "scripts" / name)
+        copy_ops_fixture(self.repo)
         (self.repo / "config").mkdir()
         for network in ("local", "other"):
             (self.repo / "config" / f"{network}.env").write_text("L1_RPC_URL=http://127.0.0.1:1\n")
@@ -308,6 +302,53 @@ class NewTask(TaskFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("status.json", result.stdout + result.stderr)
         self.assertEqual(self.snapshot(), before)
+
+
+class OpsPackageAndShims(TaskFixture):
+    def test_common_helpers(self):
+        self.assertEqual(common.identifier("base-mainnet", "network"), "base-mainnet")
+        for bad in ("", "Bad", "0net", "a--b", "../escape"):
+            with self.assertRaises(ValueError):
+                common.identifier(bad, "network")
+        self.assertEqual(common.iso_date("2026-10-20"), "2026-10-20")
+        for bad in ("2026-02-30", "20261020", "2026-10-20T00:00:00Z"):
+            with self.assertRaises(ValueError):
+                common.iso_date(bad)
+        config = self.repo / "tmp-config"
+        config.mkdir()
+        self.assertEqual(common.readme_status_lines(config / "README.md"), [])
+        self.assertFalse(common.is_finalized_network(config))
+        (config / "README.md").write_text("# Task\n\nStatus: READY TO SIGN\n")
+        self.assertEqual(common.readme_status_lines(config / "README.md"), ["READY TO SIGN"])
+        self.assertFalse(common.is_finalized_network(config))
+        (config / "README.md").write_text("# Task\n\nStatus: [EXECUTED](https://etherscan.io/tx/0x1)\n")
+        self.assertTrue(common.is_finalized_network(config))
+        (config / "README.md").write_text("# Task\n\nStatus: EXECUTED\nStatus: CANCELED\n")
+        self.assertFalse(common.is_finalized_network(config))
+
+    def test_shims_run_from_other_cwd_and_resist_scripts_package_shadowing(self):
+        shadow = self.repo / "shadow-site"
+        (shadow / "scripts").mkdir(parents=True)
+        (shadow / "scripts/__init__.py").write_text("# competing scripts package\n")
+        outside = self.repo / "elsewhere"
+        outside.mkdir()
+        env = dict(os.environ, PYTHONPATH=str(shadow))
+        for shim in (
+            "task-status.py",
+            "new-task.py",
+            "standby-task.py",
+            "validation-drift.py",
+            "check-active-evm-tasks.py",
+        ):
+            with self.subTest(shim=shim):
+                result = run("python3", "-B", str(self.repo / "scripts" / shim), "--help", cwd=outside, env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.config()
+        result = run("python3", "-B", str(self.repo / "scripts/task-status.py"), "check", cwd=outside, env=env)
+        self.assert_problem(result, (self.task / "status.json").resolve(), "missing")
+        self.write_status()
+        result = run("python3", "-B", str(self.repo / "scripts/task-status.py"), "check", cwd=outside, env=env)
+        self.assert_ok(result)
 
 
 if __name__ == "__main__":
