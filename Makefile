@@ -111,9 +111,11 @@ endif
 OZ_UPGRADEABLE_TAG=v4.7.3
 LIB_KECCAK_COMMIT=3b1e7bbb4cc23e9228097cfebe42aedaf3b8f2b9
 PROJECT_DIR ?= $(CURDIR)
+FORGE_DEPS_CACHE_DIR ?= $(REPO_ROOT)/.deps
+FORGE_DEPS_NO_CACHE ?=
 
 .PHONY: deps task-deps
-deps: bootstrap-mise install-eip712sign clean-lib forge-deps task-deps
+deps: bootstrap-mise install-eip712sign forge-deps task-deps
 
 EIP712SIGN_PKG := github.com/base/eip712sign@v0.0.16
 
@@ -121,9 +123,14 @@ EIP712SIGN_PKG := github.com/base/eip712sign@v0.0.16
 install-eip712sign:
 	$(MISE_EXEC) go install $(EIP712SIGN_PKG)
 
-.PHONY: clean-lib
+.PHONY: clean-lib clean-deps-cache
 clean-lib:
-	rm -rf $(PROJECT_DIR)/lib
+	rm -rf "$(PROJECT_DIR)/lib"
+
+clean-deps-cache: export FORGE_DEPS_REPO_ROOT = $(REPO_ROOT)
+clean-deps-cache: export FORGE_DEPS_TARGET_CACHE_DIR = $(FORGE_DEPS_CACHE_DIR)
+clean-deps-cache:
+	@python3 -B "$(REPO_ROOT)/scripts/forge-deps.py" --clean-cache
 
 BASE_FORGE_DEPS := \
 	github.com/foundry-rs/forge-std@0844d7e1fc5e60d77b68e469bff60265f236c398 \
@@ -131,9 +138,14 @@ BASE_FORGE_DEPS := \
 	github.com/ethereum-optimism/lib-keccak@$(LIB_KECCAK_COMMIT)
 
 .PHONY: forge-deps print-base-forge-deps
+forge-deps: export FORGE_DEPS_REPO_ROOT = $(REPO_ROOT)
+forge-deps: export FORGE_DEPS_PROJECT_DIR = $(PROJECT_DIR)
+forge-deps: export FORGE_DEPS_TARGET_CACHE_DIR = $(FORGE_DEPS_CACHE_DIR)
+forge-deps: export FORGE_DEPS_COMMIT = $(strip $(BASE_CONTRACTS_COMMIT))
+forge-deps: export FORGE_DEPS_BYPASS_CACHE = $(FORGE_DEPS_NO_CACHE)
+forge-deps: export FORGE_DEPS_MISE_EXEC = $(MISE_EXEC)
 forge-deps:
-	[ -n "$(BASE_CONTRACTS_COMMIT)" ] || (echo "BASE_CONTRACTS_COMMIT must be set in .env" && exit 1)
-	cd $(PROJECT_DIR) && $(MISE_EXEC) forge install --no-git $(BASE_FORGE_DEPS) github.com/base/contracts@$(BASE_CONTRACTS_COMMIT)
+	@python3 -B "$(REPO_ROOT)/scripts/forge-deps.py" -- $(BASE_FORGE_DEPS)
 
 print-base-forge-deps:
 	@printf '%s\n' $(BASE_FORGE_DEPS)

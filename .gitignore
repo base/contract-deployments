@@ -4,6 +4,11 @@ bin/
 cache/
 out/
 lib/
+.deps/
+.deps-clean-*/
+.lib-copy-*/
+.lib-old-*/
+.tmp-*/
 __pycache__/
 
 # Localhost and run-latest deploy scripts

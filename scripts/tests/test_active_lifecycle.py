@@ -204,7 +204,7 @@ class ActiveArchiveTask(ActiveLifecycleFixture):
         self.finalize_network("other", "CANCELED")
         self.git("add", ".")
         self.git_commit("finalize both")
-        for dirname in ("lib", "out", "cache", "broadcast"):
+        for dirname in ("lib", ".deps", "out", "cache", "broadcast"):
             with self.subTest(dirname=dirname):
                 ephemeral = self.task / dirname
                 ephemeral.mkdir()
@@ -213,7 +213,7 @@ class ActiveArchiveTask(ActiveLifecycleFixture):
                 result = self.archive_root(f"TASK_ID={TASK}")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "clean local build/dependency directories (lib, out, cache, broadcast) before archiving",
+                    "clean local build/dependency directories (lib, .deps, out, cache, broadcast) before archiving",
                     result.stderr,
                 )
                 self.assertEqual(self.snapshot_repo(), before)
