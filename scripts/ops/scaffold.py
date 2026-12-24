@@ -13,9 +13,6 @@ from scripts.ops.common import REPO_ROOT_DEFAULT, identifier, iso_date, validate
 MAKEFILE = """include $(shell git rev-parse --show-toplevel)/scripts/Task.mk
 
 TASK_DIR := tasks/@TASK@
-ifeq ($(PROJECT_DIR),$(CURDIR))
-TASK_DIR := .
-endif
 
 .DEFAULT_GOAL := help
 .PHONY: help

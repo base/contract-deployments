@@ -19,9 +19,6 @@ include $(_TASK_MK_DIR)../Makefile
 include $(REPO_ROOT)/Multisig.mk
 
 PROJECT_DIR := $(REPO_ROOT)/active/evm
-ifneq ($(wildcard $(CURDIR)/foundry.toml),)
-PROJECT_DIR := $(CURDIR)
-endif
 
 NETWORK_ENV := $(REPO_ROOT)/config/$(TASK_NETWORK).env
 ifneq ($(wildcard config/*/network.env),)

@@ -267,15 +267,12 @@ Two helper macros are also available for tasks that need nonce offset calculatio
 
 Signing is handled externally by the [task-signing-tool](https://github.com/base/task-signing-tool).
 
-Active EVM task Makefiles under `active/evm/tasks/<task-id>/` include `$(shell git rev-parse --show-toplevel)/scripts/Task.mk` (as scaffolded by `make new-task`), which includes the root `Makefile` and `Multisig.mk`, enforces command-line `TASK_NETWORK`, blocks archived `network.env` snapshots, loads the global and task-network `.env` files, sets `PROJECT_DIR` (using `$(CURDIR)` when a task-local `foundry.toml` exists, otherwise `active/evm`), and sets the signer and validation variables (`SIGNER_TOOL_PATH`, `VALIDATIONS_DIR`, `TASK_ORIGIN_DIR`, `SIGNATURE_DIR`, and `RPC_URL := $(L1_RPC_URL)`):
+Active EVM task Makefiles under `active/evm/tasks/<task-id>/` include `$(shell git rev-parse --show-toplevel)/scripts/Task.mk` (as scaffolded by `make new-task`), which includes the root `Makefile` and `Multisig.mk`, enforces command-line `TASK_NETWORK`, blocks archived `network.env` snapshots, loads the global and task-network `.env` files, sets `PROJECT_DIR := $(REPO_ROOT)/active/evm`, and sets the signer and validation variables (`SIGNER_TOOL_PATH`, `VALIDATIONS_DIR`, `TASK_ORIGIN_DIR`, `SIGNATURE_DIR`, and `RPC_URL := $(L1_RPC_URL)`):
 
 ```makefile
 include $(shell git rev-parse --show-toplevel)/scripts/Task.mk
 
 TASK_DIR := tasks/<task-id>
-ifeq ($(PROJECT_DIR),$(CURDIR))
-TASK_DIR := .
-endif
 # Override RPC_URL := $(L2_RPC_URL) for L2-targeted operations
 SCRIPT_NAME := $(TASK_DIR)/script/MyScript.s.sol:MyScript
 ```

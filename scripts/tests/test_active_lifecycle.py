@@ -622,7 +622,7 @@ class TaskMakefileGuards(ActiveLifecycleFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("network.env is reserved for the archive snapshot", result.stderr)
 
-    def test_resolves_shared_and_local_project_dir_and_variables(self):
+    def test_resolves_shared_project_dir_and_variables_even_with_local_foundry_toml(self):
         probe = self.repo / "probe.mk"
         probe.write_text(
             ".PHONY: print-vars\n"
@@ -644,8 +644,8 @@ class TaskMakefileGuards(ActiveLifecycleFixture):
         local_result = self.make_task("print-vars", "local", "-f", "Makefile", "-f", str(probe))
         self.assertEqual(local_result.returncode, 0, local_result.stdout + local_result.stderr)
         local_values = dict(line.split("=", 1) for line in local_result.stdout.strip().splitlines())
-        self.assertEqual(Path(local_values["PROJECT_DIR"]).resolve(), self.task.resolve())
-        self.assertEqual(local_values["TASK_DIR"], ".")
+        self.assertEqual(Path(local_values["PROJECT_DIR"]).resolve(), (self.repo / "active/evm").resolve())
+        self.assertEqual(local_values["TASK_DIR"], f"tasks/{TASK}")
 
     def test_exported_rpc_url_does_not_override_l1_rpc_url(self):
         probe = self.repo / "probe-rpc.mk"
