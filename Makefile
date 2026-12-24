@@ -127,9 +127,10 @@ install-eip712sign:
 clean-lib:
 	rm -rf "$(PROJECT_DIR)/lib"
 
+clean-deps-cache: export FORGE_DEPS_REPO_ROOT = $(REPO_ROOT)
+clean-deps-cache: export FORGE_DEPS_TARGET_CACHE_DIR = $(FORGE_DEPS_CACHE_DIR)
 clean-deps-cache:
-	@[ -n "$(FORGE_DEPS_CACHE_DIR)" ] && [ "$(FORGE_DEPS_CACHE_DIR)" != "/" ] || { echo "Refusing to clean unsafe FORGE_DEPS_CACHE_DIR='$(FORGE_DEPS_CACHE_DIR)'" >&2; exit 1; }
-	rm -rf "$(FORGE_DEPS_CACHE_DIR)"
+	@python3 -B "$(REPO_ROOT)/scripts/forge-deps.py" --clean-cache
 
 BASE_FORGE_DEPS := \
 	github.com/foundry-rs/forge-std@0844d7e1fc5e60d77b68e469bff60265f236c398 \
@@ -137,20 +138,14 @@ BASE_FORGE_DEPS := \
 	github.com/ethereum-optimism/lib-keccak@$(LIB_KECCAK_COMMIT)
 
 .PHONY: forge-deps print-base-forge-deps
+forge-deps: export FORGE_DEPS_REPO_ROOT = $(REPO_ROOT)
+forge-deps: export FORGE_DEPS_PROJECT_DIR = $(PROJECT_DIR)
+forge-deps: export FORGE_DEPS_TARGET_CACHE_DIR = $(FORGE_DEPS_CACHE_DIR)
+forge-deps: export FORGE_DEPS_COMMIT = $(strip $(BASE_CONTRACTS_COMMIT))
+forge-deps: export FORGE_DEPS_BYPASS_CACHE = $(FORGE_DEPS_NO_CACHE)
 forge-deps: export FORGE_DEPS_MISE_EXEC = $(MISE_EXEC)
 forge-deps:
-	@[ -n "$(BASE_CONTRACTS_COMMIT)" ] || { echo "BASE_CONTRACTS_COMMIT must be set in .env" >&2; exit 1; }
-	@no_cache_flag=""; \
-	if [ -n "$(FORGE_DEPS_NO_CACHE)" ] && [ "$(FORGE_DEPS_NO_CACHE)" != "0" ] && [ "$(FORGE_DEPS_NO_CACHE)" != "false" ]; then \
-		no_cache_flag="--no-cache"; \
-	fi; \
-	python3 -B "$(REPO_ROOT)/scripts/forge-deps.py" \
-		--repo-root "$(REPO_ROOT)" \
-		--project-dir "$(PROJECT_DIR)" \
-		--cache-dir "$(FORGE_DEPS_CACHE_DIR)" \
-		--commit "$(BASE_CONTRACTS_COMMIT)" \
-		$$no_cache_flag \
-		$(BASE_FORGE_DEPS)
+	@python3 -B "$(REPO_ROOT)/scripts/forge-deps.py" -- $(BASE_FORGE_DEPS)
 
 print-base-forge-deps:
 	@printf '%s\n' $(BASE_FORGE_DEPS)

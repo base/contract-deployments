@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import stat
 import shutil
 import signal
 import subprocess
@@ -47,6 +48,7 @@ def write_fake_forge_wrapper(
     delay_seconds: float = 0.0,
     skip_dirs: tuple[str, ...] = (),
     ready_file: Path | None = None,
+    child_pid_file: Path | None = None,
 ) -> Path:
     """Write a stub wrapper invoked as `MISE_EXEC='python3 <wrapper>'`."""
     wrapper = directory / "fake-mise-exec.py"
@@ -63,6 +65,11 @@ args = sys.argv[1:]
 ready_file = {str(ready_file)!r} if {ready_file is not None!r} else None
 if ready_file:
     Path(ready_file).write_text(os.getcwd(), encoding="utf-8")
+child_pid_file = {str(child_pid_file)!r} if {child_pid_file is not None!r} else None
+if child_pid_file:
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    Path(child_pid_file).write_text(str(child.pid), encoding="utf-8")
 
 delay = {delay_seconds!r}
 if delay:
@@ -73,6 +80,8 @@ with log_path.open("a", encoding="utf-8") as fh:
         "cwd": os.getcwd(),
         "args": args,
         "has_foundry_toml": Path("foundry.toml").is_file(),
+        "foundry_toml": Path("foundry.toml").read_text(encoding="utf-8") if Path("foundry.toml").is_file() else None,
+        "foundry_env": sorted(k for k in os.environ if k.startswith("FOUNDRY_")),
     }}) + "\\n")
 
 assert args[:3] == ["forge", "install", "--no-git"], f"unexpected args: {{args}}"
@@ -423,7 +432,7 @@ print({str(fake_forge)!r})
         self.assertTrue((self.project / "lib/contracts/src/Ok.sol").is_file())
 
     def test_keyboard_interrupt_during_install_cleans_temp_dir(self):
-        with patch.object(FORGE_DEPS.subprocess, "run", side_effect=KeyboardInterrupt):
+        with patch.object(FORGE_DEPS.subprocess, "Popen", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 FORGE_DEPS.ensure_cached(self.project, self.cache_dir, COMMIT_A, BASE_DEPS, (), self.repo_root)
         entries = [p.name for p in self.cache_dir.iterdir()]
@@ -468,18 +477,435 @@ print({str(fake_forge)!r})
         entries = [p.name for p in self.cache_dir.iterdir()]
         self.assertFalse(any(name.startswith(".tmp-") for name in entries), entries)
 
+    def test_sigterm_terminates_child_process_group_and_cleans_temp_dir(self):
+        ready_file = self.tmp / "pg-ready.txt"
+        child_pid_file = self.tmp / "pg-child.pid"
+        slow_log = self.tmp / "pg-calls.jsonl"
+        slow_wrapper = write_fake_forge_wrapper(
+            self.tmp,
+            slow_log,
+            delay_seconds=30.0,
+            ready_file=ready_file,
+            child_pid_file=child_pid_file,
+        )
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                str(ROOT / "scripts/forge-deps.py"),
+                "--repo-root",
+                str(self.repo_root),
+                "--project-dir",
+                str(self.project),
+                "--cache-dir",
+                str(self.cache_dir),
+                "--commit",
+                COMMIT_A,
+                "--mise-exec",
+                f"{sys.executable} {slow_wrapper}",
+                "--",
+                *BASE_DEPS,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not (ready_file.is_file() and child_pid_file.is_file()):
+                self.assertIsNone(proc.poll())
+                time.sleep(0.05)
+            self.assertTrue(child_pid_file.is_file(), "child subprocess never started")
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            tmp_cwd = Path(ready_file.read_text(encoding="utf-8").strip())
+            self.assertTrue(FORGE_DEPS._pid_alive(child_pid))
+
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, 143)
+
+        # Wait briefly for kernel reaping of the terminated child process group.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and FORGE_DEPS._pid_alive(child_pid):
+            time.sleep(0.05)
+        self.assertFalse(FORGE_DEPS._pid_alive(child_pid))
+        self.assertFalse(tmp_cwd.exists())
+
+    def test_sighup_terminates_child_process_group_and_cleans_temp_dir(self):
+        if not hasattr(signal, "SIGHUP"):
+            self.skipTest("SIGHUP unavailable on this platform")
+        ready_file = self.tmp / "hup-ready.txt"
+        child_pid_file = self.tmp / "hup-child.pid"
+        slow_log = self.tmp / "hup-calls.jsonl"
+        slow_wrapper = write_fake_forge_wrapper(
+            self.tmp,
+            slow_log,
+            delay_seconds=30.0,
+            ready_file=ready_file,
+            child_pid_file=child_pid_file,
+        )
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                str(ROOT / "scripts/forge-deps.py"),
+                "--repo-root",
+                str(self.repo_root),
+                "--project-dir",
+                str(self.project),
+                "--cache-dir",
+                str(self.cache_dir),
+                "--commit",
+                COMMIT_A,
+                "--mise-exec",
+                f"{sys.executable} {slow_wrapper}",
+                "--",
+                *BASE_DEPS,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not (ready_file.is_file() and child_pid_file.is_file()):
+                self.assertIsNone(proc.poll())
+                time.sleep(0.05)
+            self.assertTrue(child_pid_file.is_file(), "child subprocess never started")
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            tmp_cwd = Path(ready_file.read_text(encoding="utf-8").strip())
+            self.assertTrue(FORGE_DEPS._pid_alive(child_pid))
+
+            proc.send_signal(signal.SIGHUP)
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, 128 + signal.SIGHUP)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and FORGE_DEPS._pid_alive(child_pid):
+            time.sleep(0.05)
+        self.assertFalse(FORGE_DEPS._pid_alive(child_pid))
+        self.assertFalse(tmp_cwd.exists())
+
+    def test_remove_path_does_not_recurse_unboundedly_when_chmod_fails(self):
+        stuck_dir = self.tmp / "stuck"
+        nested = stuck_dir / "locked"
+        nested.mkdir(parents=True)
+        (nested / "file.txt").write_text("x", encoding="utf-8")
+        nested.chmod(0o000)
+        try:
+            if os.geteuid() == 0:
+                self.skipTest("root bypasses chmod 000 checks")
+            with patch.object(FORGE_DEPS.os, "chmod", side_effect=PermissionError("denied")):
+                # ignore_errors=True must not raise RecursionError.
+                FORGE_DEPS._remove_path(stuck_dir, ignore_errors=True)
+                # ignore_errors=False must raise OSError, not RecursionError.
+                with self.assertRaises(OSError):
+                    FORGE_DEPS._remove_path(stuck_dir, ignore_errors=False)
+        finally:
+            nested.chmod(0o755)
+
+    def test_tree_digest_detects_executable_bit_changes(self):
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        key = FORGE_DEPS.compute_cache_key(COMMIT_A, BASE_DEPS)
+        slot = self.cache_dir / key
+        pin = slot / "lib/contracts/src/Pin.sol"
+        expected = FORGE_DEPS.expected_dep_dirs(BASE_DEPS)
+        self.assertTrue(FORGE_DEPS.is_cache_valid(slot, expected, commit=COMMIT_A, base_deps=BASE_DEPS))
+
+        pin.chmod(pin.stat().st_mode | stat.S_IXUSR)
+        self.assertFalse(FORGE_DEPS.is_cache_valid(slot, expected, commit=COMMIT_A, base_deps=BASE_DEPS))
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        self.assertEqual(len(read_calls(self.log)), 2)
+
+    def test_clean_cache_waits_for_active_reader_lock(self):
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        reader_entered = threading.Event()
+        release_reader = threading.Event()
+        clean_finished = threading.Event()
+        errors: list[BaseException] = []
+
+        def reader():
+            try:
+                with FORGE_DEPS._locked_cached_lib(
+                    self.project, self.cache_dir, COMMIT_A, BASE_DEPS, self.mise_exec.split(), self.repo_root
+                ) as (cached_lib, hit):
+                    self.assertTrue(hit)
+                    reader_entered.set()
+                    release_reader.wait(timeout=5)
+                    self.assertTrue((cached_lib / "contracts/src/Pin.sol").is_file())
+            except BaseException as exc:  # pragma: no cover - surfaced via assertion below
+                errors.append(exc)
+
+        def cleaner():
+            try:
+                self.assertTrue(reader_entered.wait(timeout=5))
+                FORGE_DEPS.clean_cache(str(self.cache_dir), self.repo_root)
+                clean_finished.set()
+            except BaseException as exc:  # pragma: no cover - surfaced via assertion below
+                errors.append(exc)
+
+        t_reader = threading.Thread(target=reader)
+        t_cleaner = threading.Thread(target=cleaner)
+        t_reader.start()
+        t_cleaner.start()
+        self.assertTrue(reader_entered.wait(timeout=5))
+        time.sleep(0.15)
+        self.assertFalse(clean_finished.is_set(), "clean_cache deleted cache while reader held LOCK_SH")
+        release_reader.set()
+        t_reader.join(timeout=10)
+        t_cleaner.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertTrue(clean_finished.is_set())
+        self.assertFalse(self.cache_dir.exists())
+
+    def test_install_uses_minimal_foundry_toml_and_strips_foundry_env(self):
+        (self.project / "foundry.toml").write_text("[profile.default]\nlibs = ['custom-libs']\n", encoding="utf-8")
+        with patch.dict(
+            os.environ,
+            {"FOUNDRY_CONFIG": "/nonexistent/foundry.toml", "FOUNDRY_LIBS": "other-libs"},
+            clear=False,
+        ):
+            self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        calls = read_calls(self.log)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["foundry_toml"], FORGE_DEPS.MINIMAL_FOUNDRY_TOML)
+        self.assertEqual(calls[0]["foundry_env"], [])
+
+    def test_compute_tree_digest_fails_closed_on_unreadable_subdir_and_recovers(self):
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        key = FORGE_DEPS.compute_cache_key(COMMIT_A, BASE_DEPS)
+        locked_dir = self.cache_dir / key / "lib/contracts/src"
+        locked_dir.chmod(0o000)
+        try:
+            if os.geteuid() == 0:
+                self.skipTest("root bypasses chmod 000 checks")
+            with self.assertRaises(OSError):
+                FORGE_DEPS.compute_tree_digest(self.cache_dir / key / "lib")
+            self.assertFalse(
+                FORGE_DEPS.is_cache_valid(
+                    self.cache_dir / key,
+                    FORGE_DEPS.expected_dep_dirs(BASE_DEPS),
+                    commit=COMMIT_A,
+                    base_deps=BASE_DEPS,
+                )
+            )
+            # Recovery must succeed even with chmod 000 directory inside the corrupted slot.
+            self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+            self.assertEqual(len(read_calls(self.log)), 2)
+            self.assertTrue((self.cache_dir / key / "lib/contracts/src/Pin.sol").is_file())
+        finally:
+            if locked_dir.exists():
+                locked_dir.chmod(0o755)
+
+    def test_is_cache_valid_rejects_symlinked_slot_or_marker(self):
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        key = FORGE_DEPS.compute_cache_key(COMMIT_A, BASE_DEPS)
+        slot = self.cache_dir / key
+        expected = FORGE_DEPS.expected_dep_dirs(BASE_DEPS)
+
+        # Symlinked .complete marker must fail validation and recover.
+        real_marker = self.tmp / "real-complete.json"
+        shutil.move(str(slot / ".complete"), str(real_marker))
+        os.symlink(str(real_marker), slot / ".complete")
+        self.assertFalse(FORGE_DEPS.is_cache_valid(slot, expected, commit=COMMIT_A, base_deps=BASE_DEPS))
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        self.assertFalse((slot / ".complete").is_symlink())
+
+        # Symlinked slot directory must fail validation and recover.
+        moved_slot = self.tmp / "moved-slot"
+        shutil.move(str(slot), str(moved_slot))
+        os.symlink(str(moved_slot), slot)
+        self.assertFalse(FORGE_DEPS.is_cache_valid(slot, expected, commit=COMMIT_A, base_deps=BASE_DEPS))
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        self.assertFalse(slot.is_symlink())
+        self.assertTrue(slot.is_dir())
+
+    def test_evict_and_promote_promotes_before_removing_stale_slot(self):
+        self.cache_dir.mkdir()
+        key = FORGE_DEPS.compute_cache_key(COMMIT_A, BASE_DEPS)
+        expected = FORGE_DEPS.expected_dep_dirs(BASE_DEPS)
+        slot = self.cache_dir / key
+        (slot / "lib/contracts").mkdir(parents=True)
+        (slot / "lib/contracts/old.txt").write_text("old", encoding="utf-8")
+
+        new_tmp = self.cache_dir / ".tmp-new"
+        for name in expected:
+            (new_tmp / "lib" / name).mkdir(parents=True)
+        (new_tmp / "lib/contracts/new.txt").write_text("new", encoding="utf-8")
+
+        observed_slot_during_delete: list[bool] = []
+        real_remove = FORGE_DEPS._remove_path
+
+        def spy_remove(path: Path, **kwargs):
+            if path.name.startswith(".stale-"):
+                observed_slot_during_delete.append((slot / "lib/contracts/new.txt").is_file())
+            real_remove(path, **kwargs)
+
+        with patch.object(FORGE_DEPS, "_remove_path", side_effect=spy_remove):
+            promoted = FORGE_DEPS._evict_and_promote(
+                new_tmp, slot, self.cache_dir, expected, commit=COMMIT_A, base_deps=BASE_DEPS
+            )
+        self.assertTrue(promoted)
+        self.assertEqual(observed_slot_during_delete, [True])
+
+    def test_shared_lock_blocks_concurrent_eviction_during_copy(self):
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        key = FORGE_DEPS.compute_cache_key(COMMIT_A, BASE_DEPS)
+        slot = self.cache_dir / key
+
+        reader_entered = threading.Event()
+        release_reader = threading.Event()
+        writer_finished = threading.Event()
+        errors: list[BaseException] = []
+
+        def reader():
+            try:
+                with FORGE_DEPS._locked_cached_lib(
+                    self.project, self.cache_dir, COMMIT_A, BASE_DEPS, self.mise_exec.split(), self.repo_root
+                ) as (cached_lib, hit):
+                    self.assertTrue(hit)
+                    reader_entered.set()
+                    release_reader.wait(timeout=5)
+                    self.assertTrue((cached_lib / "contracts/src/Pin.sol").is_file())
+            except BaseException as exc:  # pragma: no cover - surfaced via assertion below
+                errors.append(exc)
+
+        def writer():
+            try:
+                # Corrupt the slot after reader acquires LOCK_SH; writer must wait for LOCK_EX.
+                self.assertTrue(reader_entered.wait(timeout=5))
+                (slot / "lib/contracts/src/Pin.sol").write_text("// tampered\n", encoding="utf-8")
+                FORGE_DEPS.ensure_cached(
+                    self.project, self.cache_dir, COMMIT_A, BASE_DEPS, self.mise_exec.split(), self.repo_root
+                )
+                writer_finished.set()
+            except BaseException as exc:  # pragma: no cover - surfaced via assertion below
+                errors.append(exc)
+
+        t_reader = threading.Thread(target=reader)
+        t_writer = threading.Thread(target=writer)
+        t_reader.start()
+        t_writer.start()
+        self.assertTrue(reader_entered.wait(timeout=5))
+        time.sleep(0.15)
+        self.assertFalse(writer_finished.is_set(), "writer evicted slot while reader held LOCK_SH")
+        release_reader.set()
+        t_reader.join(timeout=10)
+        t_writer.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertTrue(writer_finished.is_set())
+
+    def test_concurrent_subprocesses_serialize_and_install_once(self):
+        slow_log = self.tmp / "mp-calls.jsonl"
+        slow_wrapper = write_fake_forge_wrapper(self.tmp, slow_log, delay_seconds=0.35)
+        proj_a = self.tmp / "mp-proj-a"
+        proj_b = self.tmp / "mp-proj-b"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        procs = [
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/forge-deps.py"),
+                    "--repo-root",
+                    str(self.repo_root),
+                    "--project-dir",
+                    str(proj),
+                    "--cache-dir",
+                    str(self.cache_dir),
+                    "--commit",
+                    COMMIT_A,
+                    "--mise-exec",
+                    f"{sys.executable} {slow_wrapper}",
+                    "--",
+                    *BASE_DEPS,
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            for proj in (proj_a, proj_b)
+        ]
+        outputs = [proc.communicate(timeout=15) for proc in procs]
+        for proc, (out, err) in zip(procs, outputs):
+            self.assertEqual(proc.returncode, 0, out + err)
+        self.assertEqual(len(read_calls(slow_log)), 1)
+        self.assertTrue((proj_a / "lib/contracts/src/Pin.sol").is_file())
+        self.assertTrue((proj_b / "lib/contracts/src/Pin.sol").is_file())
+
+    def test_copy_tree_preserves_permissions_and_cleans_readonly_fallback(self):
+        self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
+        key = FORGE_DEPS.compute_cache_key(COMMIT_A, BASE_DEPS)
+        cached_lib = self.cache_dir / key / "lib"
+        exec_file = cached_lib / "contracts/src/helper.sh"
+        exec_file.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        exec_file.chmod(0o755)
+
+        FORGE_DEPS.activate_lib(self.project, cached_lib)
+        copied_mode = (self.project / "lib/contracts/src/helper.sh").stat().st_mode
+        self.assertTrue(copied_mode & stat.S_IXUSR)
+
+        # Simulate a failing cp that leaves behind a read-only file before copytree fallback.
+        def failing_cp(cmd, **_kwargs):
+            dst = Path(cmd[-1])
+            (dst / "ro-dir").mkdir(parents=True)
+            ro_file = dst / "ro-dir/file.txt"
+            ro_file.write_text("partial", encoding="utf-8")
+            ro_file.chmod(0o444)
+            (dst / "ro-dir").chmod(0o555)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        with patch.object(FORGE_DEPS.subprocess, "run", side_effect=failing_cp):
+            FORGE_DEPS.activate_lib(self.project, cached_lib)
+        self.assertTrue((self.project / "lib/contracts/src/helper.sh").is_file())
+        self.assertFalse((self.project / "lib/ro-dir").exists())
+
+    def test_clean_cache_rejects_unsafe_paths_and_non_cache_dirs(self):
+        non_cache = self.tmp / "not-a-cache"
+        non_cache.mkdir()
+        (non_cache / "important.txt").write_text("keep", encoding="utf-8")
+
+        symlink_cache = self.tmp / "symlink-cache"
+        os.symlink(str(non_cache), symlink_cache)
+
+        regular_file = self.tmp / "cache-file"
+        regular_file.write_text("file", encoding="utf-8")
+
+        for bad in (
+            "",
+            "   ",
+            "/",
+            "//",
+            ".",
+            "..",
+            str(self.repo_root),
+            str(self.repo_root.parent),
+            str(Path.home()),
+            str(tempfile.gettempdir()),
+            str(symlink_cache),
+            str(regular_file),
+            str(non_cache),
+        ):
+            with self.subTest(cache_dir=bad):
+                with self.assertRaises(ValueError):
+                    FORGE_DEPS.clean_cache(bad, self.repo_root)
+
+        self.assertTrue((non_cache / "important.txt").is_file())
+        self.assertTrue(regular_file.is_file())
+        self.assertFalse((non_cache / FORGE_DEPS.CACHE_LOCK_NAME).exists())
+
     def test_dead_pid_temp_dirs_are_swept_automatically(self):
         self.cache_dir.mkdir(parents=True)
         dead_tmp = self.cache_dir / ".tmp-999999-deadbeef"
         dead_tmp.mkdir()
         dead_copy = self.project / ".lib-copy-999999-deadbeef"
         dead_copy.mkdir()
+        dead_no_cache_tmp = self.project / ".tmp-999999-deadbeef"
+        dead_no_cache_tmp.mkdir()
 
         with patch.object(FORGE_DEPS, "_pid_alive", return_value=False):
             self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
 
         self.assertFalse(dead_tmp.exists())
         self.assertFalse(dead_copy.exists())
+        self.assertFalse(dead_no_cache_tmp.exists())
 
     def test_keyboard_interrupt_during_activate_cleans_temp_and_preserves_existing_lib(self):
         self.assertEqual(self.run_cli(commit=COMMIT_A), 0)
@@ -620,6 +1046,51 @@ class MakeAndRealForgeIntegrationTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertFalse((self.repo / ".deps").exists())
         self.assertTrue((self.project / "lib/contracts/src/Pin.sol").is_file())
+
+    def test_make_forge_deps_falsy_no_cache_values_use_cache_and_empty_commit_fails(self):
+        for falsy in ("0", "false", "FALSE", "no", "off"):
+            with self.subTest(no_cache=falsy):
+                res = self.run_make(
+                    "forge-deps",
+                    f"FORGE_DEPS_NO_CACHE={falsy}",
+                    f"PROJECT_DIR={self.project}",
+                    f"BASE_CONTRACTS_COMMIT={COMMIT_A}",
+                    f"MISE_EXEC={sys.executable} {self.wrapper}",
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((self.repo / ".deps").is_dir())
+        self.assertEqual(len(read_calls(self.log)), 1)
+
+        empty = self.run_make(
+            "forge-deps",
+            f"PROJECT_DIR={self.project}",
+            "BASE_CONTRACTS_COMMIT=",
+            f"MISE_EXEC={sys.executable} {self.wrapper}",
+        )
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("BASE_CONTRACTS_COMMIT must be set in .env", empty.stderr)
+
+        spaced = self.run_make(
+            "forge-deps",
+            f"PROJECT_DIR={self.project}",
+            f"BASE_CONTRACTS_COMMIT={COMMIT_A}   ",
+            f"MISE_EXEC={sys.executable} {self.wrapper}",
+        )
+        self.assertEqual(spaced.returncode, 0, spaced.stdout + spaced.stderr)
+        self.assertEqual(len(read_calls(self.log)), 1)
+
+    def test_make_clean_deps_cache_refuses_unsafe_targets(self):
+        non_cache = self.tmp / "non-cache-dir"
+        non_cache.mkdir()
+        (non_cache / "keep.txt").write_text("keep\n", encoding="utf-8")
+
+        for unsafe in ("", "/", ".", "..", str(self.repo), str(non_cache)):
+            with self.subTest(unsafe=unsafe):
+                res = self.run_make("clean-deps-cache", f"FORGE_DEPS_CACHE_DIR={unsafe}")
+                self.assertNotEqual(res.returncode, 0, f"expected refusal for {unsafe!r}")
+                self.assertIn("Refusing to clean", res.stderr)
+        self.assertTrue((non_cache / "keep.txt").is_file())
+        self.assertTrue((self.repo / "Makefile").is_file())
 
     def test_make_deps_isolates_cache_for_task_deps_and_legacy_deps_hooks(self):
         for name, hook in (
