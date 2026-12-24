@@ -242,7 +242,7 @@ Public CI runs `python3 scripts/validation-drift.py check` without RPC access. I
 
 The fingerprint check supports task directories with a Makefile and `config/<network>/`. Stamping skips other layouts with a notice, and the offline check skips task directories without a Makefile with a notice.
 
-The fingerprint does not cover shared Make includes (the root `Makefile`, `Multisig.mk`, `scripts/Standby.mk`), the signer tool pin, or Forge settings in `foundry.toml`. Hashing them would flag every pending invocation on each shared-tooling change. Changes to those files can still alter generated validation files, so only `check-validations` catches that drift.
+The fingerprint does not cover shared Make includes (the root `Makefile`, `Multisig.mk`, `scripts/Task.mk`, `scripts/Standby.mk`), the signer tool pin, or Forge settings in `foundry.toml`. Hashing them would flag every pending invocation on each shared-tooling change. Changes to those files can still alter generated validation files, so only `check-validations` catches that drift.
 
 Before collecting signatures, after any change to fingerprinted inputs, and after changes to shared Make includes, the signer tool pin, or Forge settings, run `make TASK_NETWORK=<network> check-validations` from the active or standby task directory on a machine with internal RPC access. It requires gen-validation targets and a committed validations directory. It regenerates all signer files into a temporary directory, compares them with the committed files, and removes the temporary files without changing the committed ones. The comparison ignores root `taskOriginConfig` and facilitator edits to `name`, `description`, and `allowDifference` inside state overrides, state changes, and balance changes. For networks other than `mainnet`, it also ignores root `skipTaskOriginValidation` and `hideTaskOriginSkippedPage`; on `mainnet`, both fields must match. A mainnet task that does not go through the ProxyAdmin owner and needs the opt-out must set it in its gen-validation recipe, for example `jq '.skipTaskOriginValidation = true' $(VALIDATIONS_DIR)/base-signer.json > $(VALIDATIONS_DIR)/base-signer.json.tmp && mv $(VALIDATIONS_DIR)/base-signer.json.tmp $(VALIDATIONS_DIR)/base-signer.json` after `GEN_VALIDATION`, so regeneration reproduces it and reviewers see it in the Makefile; a hand-added mainnet opt-out fails the check. When the committed entry has `allowDifference: true`, it also ignores that entry's `before`, `after`, and `value` fields. Other differences, including transaction commands, hashes, addresses, storage keys, and input fingerprints, fail the check.
 
@@ -267,34 +267,17 @@ Two helper macros are also available for tasks that need nonce offset calculatio
 
 Signing is handled externally by the [task-signing-tool](https://github.com/base/task-signing-tool).
 
-Active EVM task Makefiles under `active/evm/tasks/<task-id>/` include the root `Makefile` and `Multisig.mk`, require command-line `TASK_NETWORK`, load the global and task-network `.env` files, and set the variables used by the macros (as scaffolded by `make new-task`):
+Active EVM task Makefiles under `active/evm/tasks/<task-id>/` include `$(shell git rev-parse --show-toplevel)/scripts/Task.mk` (as scaffolded by `make new-task`), which includes the root `Makefile` and `Multisig.mk`, enforces command-line `TASK_NETWORK`, blocks archived `network.env` snapshots, loads the global and task-network `.env` files, sets `PROJECT_DIR := $(REPO_ROOT)/active/evm`, and sets the signer and validation variables (`SIGNER_TOOL_PATH`, `VALIDATIONS_DIR`, `TASK_ORIGIN_DIR`, `SIGNATURE_DIR`, and `RPC_URL := $(L1_RPC_URL)`):
 
 ```makefile
-include ../../../../Makefile
-include $(REPO_ROOT)/Multisig.mk
+include $(shell git rev-parse --show-toplevel)/scripts/Task.mk
 
-ifneq ($(origin TASK_NETWORK),command line)
-$(error TASK_NETWORK is required on the command line, e.g. make TASK_NETWORK=<network> $(MAKECMDGOALS))
-endif
-ifeq ($(strip $(TASK_NETWORK)),)
-$(error TASK_NETWORK must not be empty)
-endif
-
-PROJECT_DIR := $(abspath ../..)
-
-include $(REPO_ROOT)/config/$(TASK_NETWORK).env
-include config/$(TASK_NETWORK)/.env
-
-SIGNER_TOOL_PATH := $(REPO_ROOT)/signer-tool
-VALIDATIONS_DIR := $(CURDIR)/config/$(TASK_NETWORK)/validations
-TASK_ORIGIN_DIR := $(CURDIR)/config/$(TASK_NETWORK)
-SIGNATURE_DIR := $(CURDIR)/signatures/$(TASK_NETWORK)
-# Use $(L1_RPC_URL) or $(L2_RPC_URL) depending on the target chain
-RPC_URL := $(L1_RPC_URL)
-SCRIPT_NAME := tasks/<task-id>/script/MyScript.s.sol:MyScript
+TASK_DIR := tasks/<task-id>
+# Override RPC_URL := $(L2_RPC_URL) for L2-targeted operations
+SCRIPT_NAME := $(TASK_DIR)/script/MyScript.s.sol:MyScript
 ```
 
-Standby EVM task Makefiles under `standby/evm/tasks/<operation>/` include `$(shell git rev-parse --show-toplevel)/scripts/Standby.mk`, which provides those includes, directory variables, and command-line `TASK_NETWORK` checks automatically.
+Standby EVM task Makefiles under `standby/evm/tasks/<operation>/` include `$(shell git rev-parse --show-toplevel)/scripts/Standby.mk`, which includes `scripts/Task.mk` and adds standby `archive-task` and `prepare` targets.
 
 Tasks that generate validation files should use `GEN_VALIDATION` with the `deps-signer-tool` prerequisite (which checks out and installs the signer-tool; standby tasks also depend on `validate-config`):
 
@@ -307,7 +290,7 @@ Task Makefiles should use these macros rather than inline `forge script` / `eip7
 
 ## Task origin signing
 
-The root `Makefile` provides three targets for generating cryptographic attestations (sigstore bundles) that prove who created and facilitated a task. Active task Makefiles inherit them via `include ../../../../Makefile`, and standby task Makefiles inherit them via `scripts/Standby.mk`. Task-origin validation is required only for `mainnet` scripts that go through the ProxyAdmin owner.
+The root `Makefile` provides three targets for generating cryptographic attestations (sigstore bundles) that prove who created and facilitated a task. Scaffolded active task Makefiles inherit them via `scripts/Task.mk` (older tasks include `../../../../Makefile`), and standby task Makefiles inherit them via `scripts/Standby.mk`. Task-origin validation is required only for `mainnet` scripts that go through the ProxyAdmin owner.
 
 | Target                                                 | Purpose                                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------ |

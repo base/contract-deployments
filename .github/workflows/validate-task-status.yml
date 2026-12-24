@@ -26,5 +26,5 @@ jobs:
         run: python3 -B scripts/task-status.py check
       - name: Test task status and scaffolding
         run: python3 -B -m unittest scripts.tests.test_task_status -v
-      - name: Test active task archival
+      - name: Test active task Make guards and archival
         run: python3 -B -m unittest scripts.tests.test_active_lifecycle -v

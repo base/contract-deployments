@@ -10,26 +10,8 @@ import sys
 from scripts.ops import status
 from scripts.ops.common import REPO_ROOT_DEFAULT, identifier, iso_date, validate_task_id
 
-MAKEFILE = """include ../../../../Makefile
-include $(REPO_ROOT)/Multisig.mk
+MAKEFILE = """include $(shell git rev-parse --show-toplevel)/scripts/Task.mk
 
-ifneq ($(origin TASK_NETWORK),command line)
-$(error TASK_NETWORK is required on the command line, e.g. make TASK_NETWORK=<network> $(MAKECMDGOALS))
-endif
-ifeq ($(strip $(TASK_NETWORK)),)
-$(error TASK_NETWORK must not be empty)
-endif
-
-PROJECT_DIR := $(abspath ../..)
-
-include $(REPO_ROOT)/config/$(TASK_NETWORK).env
-include config/$(TASK_NETWORK)/.env
-
-SIGNER_TOOL_PATH := $(REPO_ROOT)/signer-tool
-VALIDATIONS_DIR := $(CURDIR)/config/$(TASK_NETWORK)/validations
-RPC_URL := $(L1_RPC_URL)
-TASK_ORIGIN_DIR := $(CURDIR)/config/$(TASK_NETWORK)
-SIGNATURE_DIR := $(CURDIR)/signatures/$(TASK_NETWORK)
 TASK_DIR := tasks/@TASK@
 
 .DEFAULT_GOAL := help
