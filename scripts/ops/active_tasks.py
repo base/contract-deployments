@@ -17,7 +17,7 @@ from scripts.ops.common import REPO_ROOT_DEFAULT, is_finalized_network
 SOL_SUBDIRS = ("src", "script", "test")
 ENV_COMMIT_RE = re.compile(r"^(?:export\s+)?BASE_CONTRACTS_COMMIT\s*=\s*(.*)$")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
-LOCAL_FOUNDRY_SKIP = frozenset({"foundry.toml", "out", "cache", "broadcast", "records", "lib"})
+LOCAL_FOUNDRY_SKIP = frozenset({"foundry.toml", "out", "cache", "broadcast", "records", "lib", ".deps"})
 MISSING_TASK_DEPS_RE = re.compile(r"No rule to make target [`']task-deps'\.")
 PROBE_TIMEOUT = 60
 CMD_TIMEOUT = 600

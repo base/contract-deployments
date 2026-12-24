@@ -140,6 +140,8 @@ Incident-response pause helpers are documented in [`active/evm/script/common/REA
 make deps PROJECT_DIR="$PWD/active/evm" BASE_CONTRACTS_COMMIT=<commit>
 ```
 
+`forge-deps` caches each `(BASE_CONTRACTS_COMMIT, BASE_FORGE_DEPS)` slot under `.deps/` at the repository root (outside `active/evm/` so Forge's `fs_permissions` cannot write to it), verifies a SHA-256 tree digest on every hit, and materializes an isolated writable copy into `$(PROJECT_DIR)/lib`. Clear the cache with `make clean-deps-cache`, override its location with `FORGE_DEPS_CACHE_DIR=<path>`, or bypass it for a fresh network install with `FORGE_DEPS_NO_CACHE=1`.
+
 ### Standby operations
 
 Canonical standby tasks are dateless, pre-reviewed operations with no real network configuration or artifacts. Invoke directly from `standby/evm/tasks/<operation>/` by adding `config/<network>/.env`, a concise signer README with `Status: READY TO SIGN`, and a task-root `status.json`. Do not copy the task into active or edit its canonical Makefile, Solidity, or root `FACILITATOR.md` for an incident. Every Make command requires explicit command-line `TASK_NETWORK=<network>`, not an exported value or default.

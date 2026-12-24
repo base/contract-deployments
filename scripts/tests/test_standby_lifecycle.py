@@ -485,13 +485,20 @@ class VerifierConfig(StandbyFixture):
             "clean-lib:\n\tsleep 1; rm -rf $(PROJECT_DIR)/lib\n"
         )
         stub = self.repo / "offline-install.sh"
-        stub.write_text("#!/bin/sh\nmkdir -p lib\nprintf 'fixture dependency\\n' > lib/installed\n")
+        stub.write_text(
+            "#!/bin/sh\n"
+            "mkdir -p lib/contracts lib/forge-std lib/solady lib/lib-keccak\n"
+            "printf 'fixture dependency\\n' > lib/contracts/installed\n"
+        )
         result = self.make(
             "deps", "local", "-j4", "-f", "Makefile", "-f", str(overrides),
             f"PROJECT_DIR={project}", f"MISE_EXEC=sh {stub}", f"GOPATH={self.repo / 'gopath'}",
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(sorted(path.name for path in (project / "lib").iterdir()), ["installed"])
+        self.assertEqual(
+            sorted(path.name for path in (project / "lib").iterdir()),
+            ["contracts", "forge-std", "lib-keccak", "solady"],
+        )
 
     def test_rejects_unsupported_pin_formats_and_zero_values(self):
         for key, value in (

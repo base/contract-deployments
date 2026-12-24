@@ -20,6 +20,7 @@ case "$operation" in
             dependencies="$STANDBY_DEPS_SOURCE"
         else
             make -C "$root" forge-deps PROJECT_DIR="$fixture" \
+                FORGE_DEPS_CACHE_DIR="${FORGE_DEPS_CACHE_DIR:-$root/.deps}" \
                 MISE_EXEC="env PATH=\"$(dirname "$forge"):$PATH\"" BASE_CONTRACTS_COMMIT=8c21f6d08a36b4059ae2bb8938f1e7e758a0e962
             (cd "$fixture" && "$forge" install --no-git github.com/OpenZeppelin/openzeppelin-contracts-upgradeable@0a2cb9a445c365870ed7a8ab461b12acf3e27d63)
             dependencies="$fixture/lib"
@@ -35,6 +36,9 @@ if [ "$dependencies" != "$fixture/lib" ]; then
     for dependency in "$dependencies"/*; do
         cp -R "$dependency" "$fixture/lib/$(basename "$dependency")"
     done
+fi
+if [ "$operation" = "delay-upgrade-activation" ] && [ ! -d "$fixture/lib/openzeppelin-contracts" ]; then
+    (cd "$fixture" && "$forge" install --no-git github.com/OpenZeppelin/openzeppelin-contracts@ecd2ca2cd7cac116f7a37d0e474bbb3d7d5e1c4d)
 fi
 cp "$root/scripts/tests/$test" "$fixture/test/"
 cp "$root/scripts/tests/SimulationFixtures.sol" "$fixture/test/"

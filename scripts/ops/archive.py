@@ -13,7 +13,7 @@ from scripts.ops.common import REPO_ROOT_DEFAULT, identifier, iso_date, validate
 
 INVOCATION_DIRS = {"config", "records", "signatures"}
 INVOCATION_FILES = {"status.json"}
-EPHEMERAL_DIRS = ("lib", "out", "cache", "broadcast")
+EPHEMERAL_DIRS = ("lib", ".deps", "out", "cache", "broadcast")
 
 
 def _git(repo, *args):
@@ -103,7 +103,7 @@ def _write_archive_metadata(target, metadata, written=None):
 def _check_ephemeral_dirs(task):
     if any(os.path.lexists(task / name) for name in EPHEMERAL_DIRS):
         raise ValueError(
-            "clean local build/dependency directories (lib, out, cache, broadcast) before archiving"
+            "clean local build/dependency directories (lib, .deps, out, cache, broadcast) before archiving"
         )
 
 
